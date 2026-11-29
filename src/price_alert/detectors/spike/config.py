@@ -51,13 +51,15 @@ class LongWindowConfig(WindowConfig):
     """瞬时异动较长的第二观察窗口，捕捉短窗口看不出的慢速单边行情；可关闭。"""
 
     enabled: bool = True
-    lookback_seconds: int = Field(default=180, ge=60, le=3600)
+    # 短窗口只有几秒时，几十秒的第二窗口（门槛更高、只报已走出一大段的急动）也有用，所以下限不按分钟设；
+    # 必须长于短窗口由 AtrSpikeConfig 校验。
+    lookback_seconds: int = Field(default=180, ge=10, le=3600)
     trigger_atr_multiple: float = Field(default=2.0, gt=0, le=20)
     min_change_percent: float = Field(default=2.0, gt=0, le=100)
     confirmation_seconds: int = Field(default=3, ge=1, le=10)
     min_window_trades: int = Field(default=30, ge=1)
     # 未填写时等于 lookback_seconds：冷却一旦短于观察窗口，同一段行情会在窗口滑过期间被反复报出。
-    cooldown_seconds: int = Field(default=180, ge=60, le=86400)
+    cooldown_seconds: int = Field(default=180, ge=10, le=86400)
 
     @model_validator(mode="after")
     def validate_cooldown(self) -> LongWindowConfig:

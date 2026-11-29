@@ -147,9 +147,23 @@ def test_rejects_reconnect_max_below_initial_delay():
 
 def test_rejects_confirmation_longer_than_lookback():
     # 用精确的报错文字而不只是字段名：未知键的报错里同样会出现字段名，只匹配字段名会被误判为通过。
-    # 长窗口的取值范围（窗口 ≥ 60、确认 ≤ 10）使它不可能违反此规则，只需验证短窗口。
+    # 长窗口的取值范围（窗口 ≥ 10、确认 ≤ 10）使它不可能违反此规则，只需验证短窗口。
     with pytest.raises(ValidationError, match="confirmation_seconds 不能大于 lookback_seconds"):
         AppConfig.model_validate({"spike": {"short_window": {"lookback_seconds": 5, "confirmation_seconds": 6}}})
+
+
+def test_long_window_accepts_short_second_window_but_not_below_lower_bound():
+    # 5 秒短窗口配 30 秒第二窗口是实际在用的取值；冷却未填写时跟随窗口长度。
+    config = AppConfig.model_validate(
+        {"instant": {"short_window": {"lookback_seconds": 5, "confirmation_seconds": 1},
+                     "long_window": {"lookback_seconds": 30}}}
+    )
+    assert config.instant.long_window.cooldown_seconds == 30
+
+    # 匹配下限的报错文字：只匹配字段名，其他原因的报错也会被误判为通过。
+    with pytest.raises(ValidationError, match="greater than or equal to 10"):
+        AppConfig.model_validate({"instant": {"short_window": {"lookback_seconds": 5, "confirmation_seconds": 1},
+                                              "long_window": {"lookback_seconds": 9, "confirmation_seconds": 1}}})
 
 
 def test_atr_age_default_follows_candle_interval_but_explicit_value_is_validated():
