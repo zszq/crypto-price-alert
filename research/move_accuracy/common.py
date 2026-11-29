@@ -31,7 +31,14 @@ ROUND3_MONTHS = ["202504", "202505", "202506", "202507", "202508", "202509"]
 ROUND4_MONTHS = ["202410", "202411", "202412", "202501", "202502", "202503"]
 # 第四轮（PLAN.md 第四轮，瞬时异动本身）的样本外：前三轮都没用过的六个月；选参用上面全部 24 个月
 SPIKE_OOS_MONTHS = ["202404", "202405", "202406", "202407", "202408", "202409"]
-ALL_MONTHS = MONTHS + FRESH_MONTHS + ROUND3_MONTHS + ROUND4_MONTHS + SPIKE_OOS_MONTHS
+# 第八轮（PLAN.md 第八轮）的样本外：前几轮的 30 个月都已看过，只有新下载的这一个月是干净的
+ROUND8_OOS_MONTHS = ["202610"]
+# 第八轮慢窗口验证（PLAN.md「慢窗口验证」）：所有轮次都没用过的六个月；追加在最后编号，之前月份的下标不变
+SLOW_VALID_MONTHS = ["202304", "202305", "202306", "202307", "202308", "202309"]
+# 第八轮「只看大波动」的验证（PLAN.md 同名一节）：所有轮次都没用过的六个月
+BIG_VALID_MONTHS = ["202210", "202211", "202212", "202301", "202302", "202303"]
+ALL_MONTHS = (MONTHS + FRESH_MONTHS + ROUND3_MONTHS + ROUND4_MONTHS + SPIKE_OOS_MONTHS + ROUND8_OOS_MONTHS
+              + SLOW_VALID_MONTHS + BIG_VALID_MONTHS)
 
 # 下载的合约池门槛低于现行 800 万，研究里才能评估降低门槛；提高门槛只需取子集
 DOWNLOAD_POOL_QUOTE = 5e6
@@ -74,4 +81,11 @@ def load_klines(symbol: str, month: str) -> np.ndarray:
         text = f.read().strip()
     if not text:
         return np.empty((0, 6))
-    return np.array([line.split(",") for line in text.splitlines()], dtype=float)
+    rows = np.array([[float(x) if x else np.nan for x in line.split(",")] for line in text.splitlines()])
+    # 下载站个别分钟缺高 / 低价（2023 年见过几根），用同一根的开收补上，免得整个合约读不进来
+    bad = np.isnan(rows[:, 3:5]).any(axis=1)
+    if bad.any():
+        prices = rows[bad][:, 2:6]
+        rows[bad, 3] = np.nanmax(prices, axis=1)
+        rows[bad, 4] = np.nanmin(prices, axis=1)
+    return rows
