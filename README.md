@@ -261,6 +261,17 @@ Windows 可以双击 `start-monitor.bat`，或者运行：
 .\.venv\Scripts\python.exe -m price_alert.cli launch-replay RLC --start "2026-10-05 17:30" --config config/launch-f1.yaml
 ```
 
+### 待验证的瞬时异动备选
+
+`config/instant-alt.yaml` 存的是 [research/move_accuracy/move_accuracy.md](research/move_accuracy/move_accuracy.md) 第十七节（第九轮）的备选：10 秒 2.5% + 30 秒 3.0%，两个窗口都确认 1 秒、ATR 占价格 ≥ 1.3%，合约池 500 万。它只开瞬时异动，提醒写到 `data/alerts/instant-alt.jsonl`。日常监控的 `config/default/instant.yaml` 取的是同一轮选中的 10 秒 3.0% + 30 秒 4.0%。样本外（2022-04~09）备选每天约 77 条、提醒后 30 分钟内任一方向 ≥ 5% 的占 88.2%；选中的那组每天约 45 条、占 91.3%。可以与日常监控同时运行对照，或用回放对照同一段行情：
+
+```powershell
+.\.venv\Scripts\python.exe -m price_alert.cli run --config config/instant-alt.yaml
+.\.venv\Scripts\python.exe -m price_alert.cli instant-replay QNT --start "2026-09-29 09:25" --end "2026-09-29 09:36" --config config/instant-alt.yaml
+```
+
+也可以双击 `start-instant-alt.bat`。
+
 查看当前满足成交额条件的合约：
 
 ```powershell
@@ -529,6 +540,7 @@ config/default/              日常监控配置（目录下全部 .yaml 合并�
 └── reversal.yaml            反弹回落
 config/launch-trade.yaml     交易用的放量启动实例（只开放量上涨，参数取 S5）
 config/launch-f1.yaml        待验证的放量参数（launch_grid.md 第二轮 F1，只开放量启动，与日常监控同时运行对照）
+config/instant-alt.yaml      待验证的瞬时异动备选（move_accuracy.md 第十七节，只开瞬时异动，与日常监控同时运行对照）
 src/price_alert/              分层：common ← exchange ← detectors ← notify ← 顶层（回放、模拟经 assembly 组装检测器）
 ├── cli.py                   run/universe/check-config/simulate/replay/instant-replay/trend-replay/launch-replay/dormant-replay/reversal-replay/sounds
 ├── config.py                汇总各配置段（AppConfig）与读取 YAML

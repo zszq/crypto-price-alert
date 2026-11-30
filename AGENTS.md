@@ -33,7 +33,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m price_alert.cli run           # 实时监控（或双击 start-monitor.bat）
 ```
 
-`run` 按配置文件持有进程锁（`cli.lock_path`：日常监控的 `config/default`（目录）用 `data/price-alert.lock`，其他配置用 `data/price-alert-<文件名>.lock`），同一份配置已有实例运行时再次启动会直接退出，不同配置可同时运行。`config/launch-trade.yaml` 是交易用的放量实例（只开放量上涨，提醒与交易规则取 S5：窗口成交额 30 万、最长持 18 小时，交易规则写在文件开头注释里）；`config/launch-f1.yaml` 存待用户验证的放量参数（`research/launch_trade/launch_grid.md` 第二轮 F1，只开放量启动、单独的 JSONL）；两者都关掉了 instant、spike、trend、dormant、reversal，由 `tests/test_config.py` 校验。
+`run` 按配置文件持有进程锁（`cli.lock_path`：日常监控的 `config/default`（目录）用 `data/price-alert.lock`，其他配置用 `data/price-alert-<文件名>.lock`），同一份配置已有实例运行时再次启动会直接退出，不同配置可同时运行。`config/launch-trade.yaml` 是交易用的放量实例（只开放量上涨，提醒与交易规则取 S5：窗口成交额 30 万、最长持 18 小时，交易规则写在文件开头注释里）；`config/launch-f1.yaml` 存待用户验证的放量参数（`research/launch_trade/launch_grid.md` 第二轮 F1，只开放量启动、单独的 JSONL）；两者都关掉了 instant、spike、trend、dormant、reversal。`config/instant-alt.yaml`（`start-instant-alt.bat`）存待用户实测的瞬时异动第九轮备选（10 秒 2.5% + 30 秒 3.0%、ATR 占比 ≥ 1.3%，只开 instant、单独的 JSONL），与日常监控的第九轮选中一组同时运行对照。三者都由 `tests/test_config.py` 校验。
 
 ## 架构
 
@@ -143,7 +143,7 @@ python -m venv .venv
 
 ### 配置（config.py + config/default/）
 
-- 日常监控的配置是 `config/default/` 目录（`--config` 的默认值）：`load_config` 收到目录时读取其中全部 `*.yaml`（不递归），按顶层键合并，同一顶层键出现在两个文件里直接报错（只做顶层合并，拆开的同一段会互相覆盖）。`common.yaml` 放 `gate` 与 `alerts`，每种提醒一个文件：`instant.yaml`、`spike.yaml`、`launch.yaml`、`trend.yaml`、`dormant.yaml`、`reversal.yaml`；`test_config` 要求目录覆盖 `AppConfig` 的每一段，漏掉文件不会悄悄退回代码默认值。`config/launch-trade.yaml`、`config/launch-f1.yaml` 仍是单文件，`--config` 文件与目录都接受。
+- 日常监控的配置是 `config/default/` 目录（`--config` 的默认值）：`load_config` 收到目录时读取其中全部 `*.yaml`（不递归），按顶层键合并，同一顶层键出现在两个文件里直接报错（只做顶层合并，拆开的同一段会互相覆盖）。`common.yaml` 放 `gate` 与 `alerts`，每种提醒一个文件：`instant.yaml`、`spike.yaml`、`launch.yaml`、`trend.yaml`、`dormant.yaml`、`reversal.yaml`；`test_config` 要求目录覆盖 `AppConfig` 的每一段，漏掉文件不会悄悄退回代码默认值。`config/launch-trade.yaml`、`config/launch-f1.yaml`、`config/instant-alt.yaml` 仍是单文件，`--config` 文件与目录都接受。
 - 顶层 `config.py` 只有 `AppConfig` 与 `load_config`，各段模型放在所属的包里：`gate` 在 `exchange/config.py`，`alerts` 在 `notify/config.py`，`instant`/`spike`（都在 `spike/config.py`）、`trend`/`launch`/`dormant`/`reversal` 在各检测器子包的 `config.py`。
 - pydantic 模型全部 `extra="forbid"`，YAML 中出现未知键会直接报错。
 - `PRICE_ALERT_WEBHOOK_URL` 环境变量覆盖 `alerts.webhook_url`。

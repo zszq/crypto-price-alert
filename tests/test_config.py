@@ -120,6 +120,34 @@ def test_launch_f1_yaml_runs_both_launch_directions_on_its_own_file(monkeypatch)
     assert config.alerts.jsonl_path not in others
 
 
+def test_instant_alt_yaml_runs_only_instant_on_its_own_file(monkeypatch):
+    # 备选与日常监控的瞬时异动同时运行对照，只能有瞬时异动一个检测器，且不能与其他实例写同一个 JSONL。
+    monkeypatch.delenv("PRICE_ALERT_WEBHOOK_URL", raising=False)
+    config_dir = Path(__file__).resolve().parents[1] / "config"
+
+    config = load_config(config_dir / "instant-alt.yaml")
+
+    assert [entry.name for entry in build_detectors(config)] == ["瞬时异动"]
+    others = {
+        load_config(path).alerts.jsonl_path
+        for path in (DEFAULT_CONFIG, config_dir / "launch-trade.yaml", config_dir / "launch-f1.yaml")
+    }
+    assert config.alerts.jsonl_path not in others
+    short, long = config.instant.short_window, config.instant.long_window
+    assert (short.lookback_seconds, short.min_change_percent, short.confirmation_seconds, short.min_atr_percent) == (
+        10,
+        2.5,
+        1,
+        1.3,
+    )
+    assert (long.lookback_seconds, long.min_change_percent, long.confirmation_seconds, long.min_atr_percent) == (
+        30,
+        3.0,
+        1,
+        1.3,
+    )
+
+
 def test_spike_can_be_disabled_but_not_every_detector():
     names = ["瞬时异动", "短时异动", "放量上涨", "K 线趋势", "冷门启动", "反弹回落"]
     assert [entry.name for entry in build_detectors(AppConfig())] == names
