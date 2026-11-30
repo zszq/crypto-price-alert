@@ -37,9 +37,14 @@ def simulate_spike(config: AtrSpikeConfig) -> list[PriceAlert | StreakAlert]:
     return alerts
 
 
-def _build_demo_candles(end: datetime, count: int, interval_seconds: int) -> list[Candle]:
-    # 每根 K 线高低差恰好为 DEMO_ATR 且收盘不跳空，种子 ATR 因此确定等于 DEMO_ATR。
-    half_range = DEMO_ATR / 2
+def _demo_atr(window: SpikeWindow) -> float:
+    # 开了 ATR 占比下限时，种子 ATR 留出两倍余量：平稳段让 ATR 衰减、急拉抬高价格，都会拉低占比。
+    return DEMO_ATR if window.min_atr_percent is None else max(DEMO_ATR, window.min_atr_percent * 2)
+
+
+def _build_demo_candles(end: datetime, count: int, interval_seconds: int, atr: float = DEMO_ATR) -> list[Candle]:
+    # 每根 K 线高低差恰好为 atr 且收盘不跳空，种子 ATR 因此确定等于 atr。
+    half_range = atr / 2
     return [
         Candle(
             end - timedelta(seconds=interval_seconds * (count - index)),
@@ -70,7 +75,7 @@ def _simulate_window(config: AtrSpikeConfig, window: SpikeWindow) -> list[PriceA
     )
     detector.add_symbol(
         SYMBOL,
-        _build_demo_candles(history_end, config.atr_period + 1, interval_seconds),
+        _build_demo_candles(history_end, config.atr_period + 1, interval_seconds, _demo_atr(window)),
         1_000_000_000,
     )
 
@@ -87,8 +92,8 @@ def _simulate_window(config: AtrSpikeConfig, window: SpikeWindow) -> list[PriceA
         for tick in ticks_at(flat_start + timedelta(seconds=offset), 100.0, f"flat-{offset}"):
             detector.add_tick(tick)
 
-    # 平稳段跨过的 K 线只会让 ATR 衰减，按 DEMO_ATR 计算的位移因此总能满足 ATR 倍数。
-    moved_price = 100.0 + max(DEMO_ATR * window.trigger_atr_multiple, window.min_change_percent) * 1.1
+    # 平稳段跨过的 K 线只会让 ATR 衰减，按种子 ATR 计算的位移因此总能满足 ATR 倍数。
+    moved_price = 100.0 + max(_demo_atr(window) * window.trigger_atr_multiple, window.min_change_percent) * 1.1
     alerts: list[PriceAlert | StreakAlert] = []
     # 多送一秒用于结算最后一个确认桶，与真实行情的完整秒检测保持一致。
     for offset in range(window.confirmation_seconds + 1):

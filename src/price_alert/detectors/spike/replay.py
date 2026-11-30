@@ -37,6 +37,7 @@ _NOTABLE_OUTCOMES = frozenset(
         Outcome.CONFIRMING,
         Outcome.CARRIED,
         Outcome.MOVE_FADED,
+        Outcome.LOW_VOLATILITY,
         Outcome.PRIOR_TREND,
         Outcome.NO_TRADE_BURST,
         Outcome.COOLDOWN,
@@ -159,6 +160,10 @@ def _format_row(evaluation: WindowEvaluation, window: SpikeWindow, decimals: int
         if window.min_trade_burst_ratio is not None:
             burst = evaluation.trade_burst_ratio
             parts.append("成交笔数 " + ("不足 1 小时历史" if burst is None else f"{burst:.1f} 倍"))
+    if window.min_atr_percent is not None and evaluation.atr is not None and evaluation.outcome in (
+        Outcome.LOW_VOLATILITY, Outcome.PRIOR_TREND, Outcome.NO_TRADE_BURST, Outcome.ALERT
+    ):
+        parts.append(f"ATR 占价格 {evaluation.atr / evaluation.price * 100:.2f}%")
     parts.append(OUTCOME_LABELS[evaluation.outcome])
     return " | ".join(parts)
 

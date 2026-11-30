@@ -648,6 +648,9 @@ class AtrSpikeDetector:
             # 空档后才结算的秒价格已过期，触发结算的成交是唯一的当前价：它不满足门槛说明异动已在空档中结束。
             # 与补齐桶一样只拦提醒、不重置确认进度。
             return measured(Outcome.MOVE_FADED, confirmed)
+        if not window.volatile_enough(atr, current.price):
+            # 与两个附加条件一样只拦这一秒：ATR 每分钟才变，价格往有利方向再走一点也可能让下一秒达标。
+            return measured(Outcome.LOW_VOLATILITY, confirmed)
         if window.min_prior_move_percent is None and window.min_trade_burst_ratio is None:
             return measured(Outcome.ALERT, confirmed)
         # 两个附加条件只在可以提醒的那一秒判定，不满足同样只拦这一秒、不清零确认：急动本身仍成立，下一秒条件满足就该报。

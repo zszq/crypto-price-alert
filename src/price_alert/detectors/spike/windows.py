@@ -42,6 +42,9 @@ class SpikeWindow:
     min_prior_move_percent: float | None = None
     # 最近 1 分钟成交笔数 ÷ 最近 1 小时每分钟平均笔数的下限；None 不判。
     min_trade_burst_ratio: float | None = None
+    # 判定所用 ATR ÷ 这一秒价格的下限（%）；None 不判。提醒后半小时的波动几乎由合约自己最近的波动决定，
+    # 平时不怎么动的合约偶尔急动一下，之后多半又静下来。
+    min_atr_percent: float | None = None
 
     def __post_init__(self) -> None:
         # 检测器直接信任这些值做时间运算，非法组合在构造时拦下，比运行中静默不提醒更容易发现。
@@ -57,6 +60,8 @@ class SpikeWindow:
             raise ValueError("prior_seconds 必须大于 0，min_prior_move_percent 不能为负")
         if self.min_trade_burst_ratio is not None and not 0 < self.min_trade_burst_ratio < MAX_BURST_RATIO:
             raise ValueError(f"min_trade_burst_ratio 必须在 0 到 {MAX_BURST_RATIO:g} 之间")
+        if self.min_atr_percent is not None and self.min_atr_percent <= 0:
+            raise ValueError("min_atr_percent 必须大于 0")
 
     @property
     def history_seconds(self) -> int:
@@ -67,6 +72,9 @@ class SpikeWindow:
         if self.min_trade_burst_ratio is not None:
             needed = max(needed, BURST_BASE_SECONDS)
         return needed
+
+    def volatile_enough(self, atr: float, price: float) -> bool:
+        return self.min_atr_percent is None or atr / price * 100.0 >= self.min_atr_percent
 
     def exceeds_thresholds(self, price_move: float, baseline_price: float, atr: float) -> bool:
         # 两道门槛必须同时满足：百分比保证肉眼可感知，ATR 倍数适配不同市场波动率。
@@ -83,6 +91,8 @@ def describe_rule(window: SpikeWindow) -> str:
         extra += f"，此前 {describe_window(window.prior_seconds)}逆向 ≥ {window.min_prior_move_percent:g}%"
     if window.min_trade_burst_ratio is not None:
         extra += f"，最近 1 分钟成交笔数 ≥ 1 小时均值 × {window.min_trade_burst_ratio:g}"
+    if window.min_atr_percent is not None:
+        extra += f"，ATR ≥ 价格的 {window.min_atr_percent:g}%"
     return (
         f"{WINDOW_LABELS[window.name]}：{describe_window(window.lookback_seconds)}内涨跌 ≥ "
         f"{window.min_change_percent:g}% 且 ≥ {window.trigger_atr_multiple:g} ATR，"
@@ -102,6 +112,7 @@ class Outcome(StrEnum):
     CONFIRMING = "confirming"
     CARRIED = "carried"
     MOVE_FADED = "move_faded"
+    LOW_VOLATILITY = "low_volatility"
     PRIOR_TREND = "prior_trend"
     NO_TRADE_BURST = "no_trade_burst"
     COOLDOWN = "cooldown"
@@ -117,6 +128,7 @@ OUTCOME_LABELS: dict[Outcome, str] = {
     Outcome.CONFIRMING: "达标，连续确认中",
     Outcome.CARRIED: "确认已满但为无成交补齐秒",
     Outcome.MOVE_FADED: "空档后复核：异动已消退",
+    Outcome.LOW_VOLATILITY: "合约平时波动不够（ATR 占价格比例不足）",
     Outcome.PRIOR_TREND: "此前逆向走势不够（或历史不足）",
     Outcome.NO_TRADE_BURST: "成交笔数未暴增（或不足 1 小时历史）",
     Outcome.COOLDOWN: "冷却中",

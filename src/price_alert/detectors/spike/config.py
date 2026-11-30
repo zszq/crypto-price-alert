@@ -27,6 +27,8 @@ class WindowConfig(BaseModel):
     prior_seconds: int = Field(default=300, ge=60, le=3600)
     min_prior_move_percent: float | None = Field(default=None, ge=0, le=100)
     min_trade_burst_ratio: float | None = Field(default=None, gt=0, lt=MAX_BURST_RATIO)
+    # ATR 占价格比例的下限（%）：只报平时就在动的合约，代码默认不判。
+    min_atr_percent: float | None = Field(default=None, gt=0, le=100)
 
     @model_validator(mode="after")
     def validate_confirmation(self) -> WindowConfig:

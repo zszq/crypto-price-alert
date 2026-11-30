@@ -6,7 +6,7 @@ from price_alert.common.models import Candle, PriceTick
 from price_alert.detectors.spike.alerts import PriceAlert, format_spike_alert
 from price_alert.detectors.spike.detector import AtrSpikeDetector
 from price_alert.detectors.spike.streak import StreakAlert, StreakRule
-from price_alert.detectors.spike.windows import Outcome, SpikeWindow
+from price_alert.detectors.spike.windows import Outcome, SpikeWindow, describe_rule
 
 BASE = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -797,6 +797,42 @@ def test_prior_gate_allows_rebound_after_decline_and_reports_signed_prior_change
     assert alerts[0].prior_seconds == 60
     assert alerts[0].trade_burst_ratio is None
     assert "此前1分钟 -3.00%" in format_spike_alert(alerts[0])
+
+
+def atr_gated_detector(range_size: float, observer=None) -> AtrSpikeDetector:
+    instance = AtrSpikeDetector(
+        atr_period=3,
+        candle_interval_seconds=60,
+        max_atr_age_seconds=180,
+        windows=[short_window(min_atr_percent=0.5)],
+        observer=observer,
+    )
+    instance.add_symbol("GATE_USDT", history(range_size), 20_000_000)
+    return instance
+
+
+def test_atr_percent_gate_blocks_quiet_contract_without_resetting_confirmation():
+    evaluations = []
+    # 预热 K 线振幅 0.2（ATR 约为价格的 0.2%）：急拉 2% 足够 10 ATR，但合约平时几乎不动，拦下。
+    instance = atr_gated_detector(0.2, observer=evaluations.append)
+    alerts = feed_path(instance, [100.0] * 15 + [102.0] * 5)
+
+    assert alerts == []
+    blocked = [item for item in evaluations if item.outcome is Outcome.LOW_VOLATILITY]
+    assert [item.confirmed_seconds for item in blocked] == [2, 3, 4]
+    assert "ATR ≥ 价格的 0.5%" in describe_rule(instance.windows[0])
+
+
+def test_atr_percent_gate_allows_volatile_contract():
+    # 振幅 1.0：ATR 约为价格的 1%，高于 0.5% 的下限。
+    alerts = feed_path(atr_gated_detector(1.0), [100.0] * 15 + [102.0] * 5)
+    assert len(alerts) == 1
+    assert alerts[0].direction == "surge"
+
+
+def test_atr_percent_must_be_positive():
+    with pytest.raises(ValueError, match="min_atr_percent"):
+        short_window(min_atr_percent=0.0)
 
 
 def test_burst_gate_needs_an_hour_of_history_and_a_surge_in_trades():

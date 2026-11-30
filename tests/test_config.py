@@ -268,6 +268,13 @@ def test_spike_gates_default_off_and_validate_ranges():
     # 倍数理论上限是 60（全部成交都落在最近 1 分钟），门槛不小于它就永远不会提醒。
     with pytest.raises(ValidationError, match="min_trade_burst_ratio"):
         AppConfig.model_validate({"spike": {"long_window": {"min_trade_burst_ratio": 60}}})
+    # ATR 占比两段代码默认都不判，可在任一窗口打开，必须为正。
+    assert AppConfig().instant.short_window.min_atr_percent is None
+    assert AppConfig().spike.long_window.min_atr_percent is None
+    gated_atr = AppConfig.model_validate({"instant": {"long_window": {"min_atr_percent": 0.9}}})
+    assert gated_atr.instant.long_window.min_atr_percent == 0.9
+    with pytest.raises(ValidationError, match="min_atr_percent"):
+        AppConfig.model_validate({"instant": {"short_window": {"min_atr_percent": 0}}})
     with pytest.raises(ValidationError, match="min_prior_move_percent"):
         AppConfig.model_validate({"spike": {"short_window": {"min_prior_move_percent": -1}}})
 

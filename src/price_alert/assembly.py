@@ -52,6 +52,7 @@ def build_windows(spike: AtrSpikeConfig, cooldown_seconds: int | None = None) ->
             prior_seconds=window.prior_seconds,
             min_prior_move_percent=window.min_prior_move_percent,
             min_trade_burst_ratio=window.min_trade_burst_ratio,
+            min_atr_percent=window.min_atr_percent,
         )
         for name, window in configured
     ]

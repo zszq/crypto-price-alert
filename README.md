@@ -472,6 +472,7 @@ $env:PRICE_ALERT_WEBHOOK_URL = "https://example.com/your-webhook"
   - `cooldown_seconds`：该窗口提醒后的同一合约冷却时间，不分涨跌方向；
   - `prior_seconds` / `min_prior_move_percent`：前置走势，窗口开始前 `prior_seconds` 秒（60~3600，默认 300）到窗口基准价逆着急动方向至少走了多少（百分比，null 不判），见上文「短时异动」；
   - `min_trade_burst_ratio`：最近 1 分钟成交笔数 ÷ 最近 1 小时每分钟平均笔数的下限，null 不判，必须小于 60；
+  - `min_atr_percent`：判定所用 ATR ÷ 这一秒价格的下限（%，即合约最近每分钟的平均波幅），null 不判（两段代码默认都不判），必须大于 0；与两个附加条件一样只拦这一秒、不清零确认；
 - `<段>.long_window.lookback_seconds` 必须大于 `short_window.lookback_seconds`；`long_window.cooldown_seconds` 不能小于长窗口长度，不填写时等于长窗口长度（短窗口冷却没有这条限制）；
 - `instant` 的代码默认值：短窗口 30 秒、1.5 ATR 且 1%、连续 3 秒、10 笔、冷却 30 秒；长窗口 180 秒（5 分钟填 300）、2 ATR 且 2%、连续 3 秒、30 笔；两个附加条件不判；
 - `spike` 的代码默认值（方案 A）：短窗口 10 秒、1 ATR 且 1%、连续 1 秒、15 笔、冷却 30 秒；长窗口 180 秒、1.8 ATR 且 1.6%、连续 3 秒、30 笔；两个窗口都是前置走势逆向 ≥ 2%（回看 300 秒）、成交笔数暴增 ≥ 4 倍；

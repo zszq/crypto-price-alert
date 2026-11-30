@@ -15,6 +15,7 @@ from common import (
     ROUND3_MONTHS,
     ROUND4_MONTHS,
     ROUND8_OOS_MONTHS,
+    ROUND9_OOS_MONTHS,
     SLOW_VALID_MONTHS,
     SPIKE_OOS_MONTHS,
 )
@@ -25,7 +26,7 @@ SEL = ROUND4_MONTHS + ROUND3_MONTHS + FRESH_MONTHS + MONTHS
 YEARS = (ROUND4_MONTHS + ROUND3_MONTHS, FRESH_MONTHS + MONTHS)
 # sup：用户要求的补充检验（PLAN.md 第八轮「补充检验」），第四轮看过、本轮选参没用过；valid：慢窗口验证（「慢窗口验证」）
 PERIODS = {"sel": SEL, "oos": ROUND8_OOS_MONTHS, "sup": SPIKE_OOS_MONTHS, "valid": SLOW_VALID_MONTHS,
-           "big": BIG_VALID_MONTHS}
+           "big": BIG_VALID_MONTHS, "r9oos": ROUND9_OOS_MONTHS}
 LABELS = ("e5", "rd", "tu", "td", "mfe", "mae")
 KEEP = COLUMNS + EXTRA_COLUMNS + LABELS
 POOL = 1  # 800 万
