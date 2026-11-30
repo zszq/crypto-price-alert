@@ -102,6 +102,9 @@ class DormantRule:
     follow_step_percent: float | None = None
     # 距上次提醒（含补报）超过这么久（分钟）还没再涨够，就停止跟踪：一路涨就一路跟，停涨了就结束。
     follow_minutes: int = 240
+    # 第 1 波不报：满足条件时只记下提醒时间与价格（冷却、第 N 波、跟踪补报照常从它算起），
+    # 价格再涨一截报出第 2 波才提醒：第 1 波之后还有一大段涨幅的比例低于第 2 波起（dormant_quality.md）。
+    silent_first_wave: bool = False
     group: DormantGroup = DormantGroup.MAIN
 
     def __post_init__(self) -> None:
@@ -113,6 +116,9 @@ class DormantRule:
             raise ValueError("follow_step_percent 必须大于 0")
         if self.follow_minutes < 1:
             raise ValueError("follow_minutes 必须至少为 1")
+        if self.silent_first_wave and self.realert_step_percent is None and self.follow_step_percent is None:
+            # 没有第 N 波也没有跟踪补报，第 2 波永远不会出现，这一组就一条都不报。
+            raise ValueError("silent_first_wave 需要 realert_step_percent 或 follow_step_percent")
         if self.window_minutes < 1:
             raise ValueError("window_minutes 必须至少为 1")
         if not 1 <= self.min_active_minutes <= self.window_minutes:

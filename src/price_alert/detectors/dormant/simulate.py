@@ -1,4 +1,7 @@
-"""合成行情验证冷门启动配置：之前 24 小时少量成交、一字横盘，之后一段拉升，每个启用的参数组恰好产生一条提醒。"""
+"""合成行情验证冷门启动配置：之前 24 小时少量成交、一字横盘，之后一段拉升，每个启用的参数组恰好产生一条提醒。
+
+第 1 波不报的组，拉升按同样的速度、后半窗口的成交额继续下去，直到报出第 2 波（第 N 波或跟踪补报）。
+"""
 
 from __future__ import annotations
 
@@ -52,7 +55,9 @@ def _simulate_rule(rule: DormantRule) -> list[DormantAlert]:
     base_quote = window_quote / rule.window_minutes
     late_quote = max(base_quote * late_scale, rule.min_last_minute_quote * 1.5)
     alerts: list[DormantAlert] = []
-    for index in range(rule.window_minutes):
+    # 第 1 波不报时要接着涨：第 N 波在冷却内、跟踪补报在跟踪期内，取两者较长的一段足够涨出步长。
+    extra = max(rule.cooldown_minutes, rule.follow_minutes if rule.follow_step_percent is not None else 0)
+    for index in range(rule.window_minutes + (extra if rule.silent_first_wave else 0)):
         open_price = _PRICE + step * index
         close_price = open_price + step
         candle = Candle(
@@ -61,7 +66,7 @@ def _simulate_rule(rule: DormantRule) -> list[DormantAlert]:
             close_price,
             open_price,
             close_price,
-            late_quote if index >= early else base_quote,
+            late_quote if index >= early else base_quote,  # 窗口之后的继续拉升都按后半窗口的成交额
         )
         alerts.extend(detector.add_candle(SYMBOL, candle))
         if alerts:

@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from price_alert import cli
-from price_alert.config import AppConfig
+from price_alert.config import AppConfig, load_config
 from price_alert.detectors.dormant.simulate import simulate_dormant
 from price_alert.detectors.launch.simulate import simulate_launch
 
@@ -341,6 +341,25 @@ def test_simulate_runs_each_enabled_dormant_group(capsys):
     assert asyncio.run(cli.simulate(config)) == 2 == cli.expected_simulated_alerts(config)
     out = capsys.readouterr().out
     assert out.count("[冷门启动]") == 1 and out.count("[冷门慢启动]") == 1
+
+
+def test_simulated_dormant_groups_with_silent_first_wave_report_the_second_wave():
+    config = AppConfig.model_validate(
+        {
+            "dormant": {
+                "main": {"silent_first_wave": True},
+                "slow": {"enabled": True, "follow_step_percent": 5, "silent_first_wave": True},
+            }
+        }
+    )
+
+    assert [alert.label for alert in simulate_dormant(config.dormant)] == ["冷门启动·第2波", "冷门慢启动·第2波"]
+
+
+def test_simulated_daily_dormant_config_reports_one_alert_per_group():
+    config = load_config(Path(__file__).resolve().parents[1] / "config" / "default")
+
+    assert len(simulate_dormant(config.dormant)) == len(config.dormant.rules())
 
 
 @pytest.mark.parametrize(

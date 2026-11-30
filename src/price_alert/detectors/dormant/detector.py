@@ -7,6 +7,9 @@ realert_step_percent 才再报「第 N 波」：一段拉升常持续十几到�
 设了 follow_step_percent 的组（慢启动）另有跟踪补报：距上次提醒不超过 follow_minutes 时，收盘价再涨够步长就补报下一波，
 不看其他条件：慢启动拉起来之后涨前波动、效率很快就不再满足，按条件判定的第 N 波几乎报不出来。
 
+设了 silent_first_wave 的组第 1 波不发出，只照常记入上次提醒（冷却、第 N 波、跟踪补报都从它算起），从第 2 波起才提醒：
+第一次满足条件时之后还有一大段涨幅的比例明显低于第 2 波起（research/launch_trade/dormant_quality.md）。
+
 各组参数共用同一份 K 线与滚动统计量，各自判定、按（合约, 组）各自冷却；不另建检测器，是为了不把约 550 个合约的
 K 线再存一份、每笔成交再聚合一遍。K 线聚合、补平线、断线回补都在 MinuteBarDetector；冷门币成交稀疏，
 空档后才结算很常见，结算时用触发它的成交价复核。
@@ -41,6 +44,7 @@ class DormantOutcome(StrEnum):
     COOLDOWN = "cooldown"
     EXPIRED = "expired"
     FOLLOW = "follow"
+    SILENT = "silent"
     ALERT = "alert"
 
 
@@ -50,6 +54,7 @@ OUTCOME_LABELS: dict[DormantOutcome, str] = {
     DormantOutcome.COOLDOWN: "满足条件，冷却中且价格未比上次提醒再涨够",
     DormantOutcome.EXPIRED: "满足条件，但空档后结算时价格已回落",
     DormantOutcome.FOLLOW: "跟踪补报（价格比上次提醒再涨够，不看其他条件）",
+    DormantOutcome.SILENT: "满足条件，第 1 波按配置不报，只记下时间与价格",
     DormantOutcome.ALERT: "提醒",
 }
 
@@ -179,9 +184,13 @@ class DormantDetector(MinuteBarDetector[_SymbolState, DormantAlert]):
                 outcome = DormantOutcome.FOLLOW
                 # 跟踪期可能长于冷却，冷却过了 repeat 为 None，波次仍接着上次提醒数。
                 wave = last.wave + 1
+            if outcome is DormantOutcome.ALERT and wave == 1 and rule.silent_first_wave:
+                outcome = DormantOutcome.SILENT
             evaluation = DormantEvaluation(symbol, closed_at, outcome, metrics, rule.group)
-            if outcome in (DormantOutcome.ALERT, DormantOutcome.FOLLOW):
+            if outcome in (DormantOutcome.ALERT, DormantOutcome.FOLLOW, DormantOutcome.SILENT):
+                # 不报的第 1 波也要记下：第 2 波按它的价格判断再涨够没有，冷却也从它算起。
                 self._last_alerts[key] = _LastAlert(closed_at, metrics.end_price, wave)
+            if outcome in (DormantOutcome.ALERT, DormantOutcome.FOLLOW):
                 alert = DormantAlert(
                     symbol=symbol,
                     timestamp=closed_at,

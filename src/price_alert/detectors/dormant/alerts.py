@@ -123,12 +123,14 @@ def describe_repeat(rule: DormantRule) -> str:
             f"同一合约距上次提醒不足 {rule.cooldown_minutes} 分钟时，"
             f"价格比上次提醒再涨 ≥ {rule.realert_step_percent:g}% 才再报「第 N 波」"
         )
-    if rule.follow_step_percent is None:
-        return text
-    return (
-        f"{text}；提醒后跟踪价格，比上次提醒（含补报）再涨 ≥ {rule.follow_step_percent:g}% 就补报「第 N 波」"
-        f"（不再检查其他条件），距上次提醒超过 {rule.follow_minutes} 分钟没再涨够就停止跟踪"
-    )
+    if rule.follow_step_percent is not None:
+        text = (
+            f"{text}；提醒后跟踪价格，比上次提醒（含补报）再涨 ≥ {rule.follow_step_percent:g}% 就补报「第 N 波」"
+            f"（不再检查其他条件），距上次提醒超过 {rule.follow_minutes} 分钟没再涨够就停止跟踪"
+        )
+    if rule.silent_first_wave:
+        text += "；第 1 波不报，只记下时间与价格，从第 2 波起提醒"
+    return text
 
 
 def format_change(alert: DormantAlert) -> str:

@@ -357,3 +357,50 @@ def test_follow_after_a_gap_is_rechecked_with_the_newer_price(later_price, expec
 
     judged = [item for item in evaluations if item.timestamp == minute(SEED + 6)]
     assert judged[0].outcome is expected
+
+
+def test_silent_first_wave_only_records_then_reports_the_next_wave():
+    evaluations = []
+    detector = make(evaluations.append, prior_quote=2.0, silent_first_wave=True)
+
+    # 第 1 波满足条件但不发出，记下价格 1.09。
+    assert rally(detector, SEED, [1.03, 1.06, 1.09]) == [[], [], []]
+    assert evaluations[-1].outcome is DormantOutcome.SILENT
+
+    # 冷却内条件仍满足、比不报的第 1 波价格再涨 3%（1.12 只涨 2.75% 不够，1.15 够）才报，标签是第 2 波。
+    alerts = rally(detector, SEED + 3, [1.12, 1.15], price=1.09)
+    assert [len(item) for item in alerts] == [0, 1]
+    assert evaluations[-2].outcome is DormantOutcome.COOLDOWN
+    second = alerts[-1][0]
+    assert (second.wave, second.label, second.metrics.end_price) == (2, "冷门启动·第2波", 1.15)
+
+
+def test_silent_first_wave_starts_over_after_cooldown():
+    evaluations = []
+    detector = make(evaluations.append, silent_first_wave=True)
+    rally(detector, SEED, [1.03, 1.06, 1.09])
+    # 冷却 30 分钟内没再涨够，冷却过后再拉起来又是新的第 1 波，仍然不报。
+    for candle in flat(30, start=SEED + 3, price=1.09):
+        detector.add_candle(SYMBOL, candle)
+
+    assert rally(detector, SEED + 33, [1.12, 1.16, 1.20], price=1.09) == [[], [], []]
+    assert evaluations[-1].outcome is DormantOutcome.SILENT
+
+
+def test_silent_first_wave_then_follow_reports_further_rise():
+    evaluations = []
+    detector = make(
+        evaluations.append, realert_step_percent=None, follow_step_percent=5.0, follow_minutes=10,
+        silent_first_wave=True,
+    )
+    assert rally(detector, SEED, [1.03, 1.06, 1.09]) == [[], [], []]
+
+    # 跟踪补报从不报的第 1 波价格 1.09 算起：再涨 5%（1.145）报第 2 波。
+    alerts = rally(detector, SEED + 3, [1.10, 1.12, 1.145], price=1.09)
+    assert [len(item) for item in alerts] == [0, 0, 1]
+    assert (alerts[-1][0].wave, evaluations[-1].outcome) == (2, DormantOutcome.FOLLOW)
+
+
+def test_silent_first_wave_needs_a_way_to_reach_the_second_wave():
+    with pytest.raises(ValueError, match="silent_first_wave"):
+        rule(realert_step_percent=None, silent_first_wave=True)

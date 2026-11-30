@@ -52,6 +52,8 @@ def test_main_group_defaults():
         ({"min_volume_ratio": 3}, "Extra inputs"),
         ({"max_retrace": 0.3}, "Extra inputs"),
         ({"follow_step_percent": 5}, "Extra inputs"),
+        # 第 1 波不报又没有第 N 波，这一组一条都报不出来。
+        ({"silent_first_wave": True, "realert_step_percent": None}, "silent_first_wave"),
     ],
 )
 def test_main_group_rejects_inconsistent_values(values, message):
@@ -166,6 +168,8 @@ def test_slow_group_is_off_by_default_and_has_its_own_defaults():
         ({"follow_step_percent": 0}, "greater than 0"),
         ({"follow_minutes": 0}, "greater than or equal to 1"),
         ({"min_volume_24h_quote": 0}, "Extra inputs"),
+        # 慢启动代码默认既不补报第 N 波也不跟踪。
+        ({"silent_first_wave": True}, "silent_first_wave"),
     ],
 )
 def test_slow_group_rejects_inconsistent_values(values, message):
@@ -214,3 +218,14 @@ def test_slow_follow_is_off_by_default_and_described_when_enabled():
         "同一合约 120 分钟内只提醒一次；提醒后跟踪价格，比上次提醒（含补报）再涨 ≥ 5% 就补报「第 N 波」"
         "（不再检查其他条件），距上次提醒超过 240 分钟没再涨够就停止跟踪"
     )
+
+
+def test_silent_first_wave_is_off_by_default_and_described_when_enabled():
+    assert not DormantConfig().main.to_rule().silent_first_wave
+    assert not DormantConfig().slow.to_rule().silent_first_wave
+    config = DormantConfig.model_validate(
+        {"main": {"silent_first_wave": True}, "slow": {"follow_step_percent": 5, "silent_first_wave": True}}
+    )
+
+    assert config.main.to_rule().silent_first_wave and config.slow.to_rule().silent_first_wave
+    assert describe_dormant_rule(config.main.to_rule()).endswith("；第 1 波不报，只记下时间与价格，从第 2 波起提醒")

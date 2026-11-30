@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -38,6 +37,8 @@ class DormantRuleConfig(BaseModel):
     cooldown_minutes: int
     # 冷却期内价格比上次提醒价再涨这么多（百分比）就再报「第 N 波」；null 即冷却内不再报。
     realert_step_percent: float | None
+    # 第 1 波不报，只记下时间与价格，从第 2 波起报：第一次满足条件时最常是假启动，价格再涨一截才提醒。
+    silent_first_wave: bool
 
     @model_validator(mode="after")
     def validate_rule(self) -> Self:
@@ -49,9 +50,14 @@ class DormantRuleConfig(BaseModel):
         if self.min_change_percent > self.window_minutes * self.max_minute_change_percent:
             # 每分钟都涨到上限也凑不够窗口涨幅（按单利近似），这组门槛永远不会提醒。
             raise ValueError("min_change_percent 不能大于 window_minutes × max_minute_change_percent")
+        follow = getattr(self, "follow_step_percent", None)  # 只有慢启动一组有跟踪补报
+        if self.silent_first_wave and self.realert_step_percent is None and follow is None:
+            # 没有第 N 波也没有跟踪补报，第 2 波永远不会出现，这一组就一条都不报。
+            raise ValueError("silent_first_wave 需要 realert_step_percent（或慢启动的 follow_step_percent）")
         return self
 
-    def to_rule(self) -> DormantRule:
+    def to_rule(self, **extra: object) -> DormantRule:
+        # 子类的专有项经 extra 一次传入：先建再 replace 的话，中间那份规则缺跟踪补报，过不了 silent_first_wave 的校验。
         return DormantRule(
             window_minutes=self.window_minutes,
             max_prior_quote=self.max_prior_quote,
@@ -66,7 +72,9 @@ class DormantRuleConfig(BaseModel):
             min_late_quote_share=self.min_late_quote_share,
             cooldown_minutes=self.cooldown_minutes,
             realert_step_percent=self.realert_step_percent,
+            silent_first_wave=self.silent_first_wave,
             group=self.group,
+            **extra,
         )
 
 
@@ -89,6 +97,7 @@ class DormantMainConfig(DormantRuleConfig):
     min_late_quote_share: float = Field(default=0, ge=0, lt=1)
     cooldown_minutes: int = Field(default=60, ge=1, le=1440)
     realert_step_percent: float | None = Field(default=3.0, gt=0, le=100)
+    silent_first_wave: bool = False
 
 
 class DormantSlowConfig(DormantRuleConfig):
@@ -122,19 +131,20 @@ class DormantSlowConfig(DormantRuleConfig):
     max_retrace: float | None = Field(default=0.3, ge=0, le=1)
     cooldown_minutes: int = Field(default=120, ge=1, le=1440)
     realert_step_percent: float | None = Field(default=None, gt=0, le=100)
+    silent_first_wave: bool = False
     # 跟踪补报：提醒（含补报）后收盘价比上次提醒价再涨这么多（百分比）就补报下一波，不看其他条件；null 即不跟踪。
     follow_step_percent: float | None = Field(default=None, gt=0, le=100)
     # 距上次提醒（含补报）超过这么久（分钟）没再涨够就停止跟踪。
     follow_minutes: int = Field(default=240, ge=1, le=1440)
 
-    def to_rule(self) -> DormantRule:
-        return replace(
-            super().to_rule(),
+    def to_rule(self, **extra: object) -> DormantRule:
+        return super().to_rule(
             min_efficiency=self.min_efficiency,
             min_volume_ratio=self.min_volume_ratio,
             max_retrace=self.max_retrace,
             follow_step_percent=self.follow_step_percent,
             follow_minutes=self.follow_minutes,
+            **extra,
         )
 
 
