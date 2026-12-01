@@ -52,6 +52,8 @@ def test_main_group_defaults():
         ({"min_volume_ratio": 3}, "Extra inputs"),
         ({"max_retrace": 0.3}, "Extra inputs"),
         ({"follow_step_percent": 5}, "Extra inputs"),
+        ({"min_pre_volatility_percent": 0.5}, "min_pre_volatility_percent 必须小于"),
+        ({"min_pre_volatility_percent": -0.1}, "greater than or equal to 0"),
         # 第 1 波不报又没有第 N 波，这一组一条都报不出来。
         ({"silent_first_wave": True, "realert_step_percent": None}, "silent_first_wave"),
     ],
@@ -229,3 +231,14 @@ def test_silent_first_wave_is_off_by_default_and_described_when_enabled():
 
     assert config.main.to_rule().silent_first_wave and config.slow.to_rule().silent_first_wave
     assert describe_dormant_rule(config.main.to_rule()).endswith("；第 1 波不报，只记下时间与价格，从第 2 波起提醒")
+
+
+def test_volatility_floor_is_off_by_default_and_described_when_set():
+    assert DormantConfig().main.to_rule().min_pre_volatility_percent == 0
+    assert DormantConfig().slow.to_rule().min_pre_volatility_percent == 0
+    rule = DormantConfig.model_validate(
+        {"main": {"min_pre_volatility_percent": 0.3, "max_pre_volatility_percent": None}}
+    ).main.to_rule()
+
+    assert (rule.min_pre_volatility_percent, rule.max_pre_volatility_percent) == (0.3, None)
+    assert "涨前 240 分钟平均每分钟波动 ≥ 0.3%" in describe_dormant_rule(rule)

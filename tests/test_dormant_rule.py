@@ -197,3 +197,21 @@ def test_volume_ratio_is_infinite_without_prior_trading():
 
     assert metrics.volume_ratio == math.inf
     assert metrics.passed
+
+
+def test_volatility_floor_blocks_coin_that_was_flat_before():
+    # 一字横盘的币涨前波动为 0，低于下限；涨前来回跳 0.2%（平均每分钟约 0.2%）就够 0.1% 的下限。
+    rule = DormantRule(**RULE_VALUES, min_pre_volatility_percent=0.1, max_pre_volatility_percent=None,
+                       min_calm_multiple=0)
+
+    assert evaluate(history(), rule).failures == (Condition.QUIET,)
+    lively = evaluate(history(swing=0.002), rule)
+    assert lively.passed
+    assert lively.pre_volatility_percent == pytest.approx(0.2, rel=0.01)
+
+
+def test_rule_rejects_volatility_floor_at_or_above_the_cap():
+    with pytest.raises(ValueError, match="min_pre_volatility_percent 必须小于"):
+        DormantRule(**RULE_VALUES, min_pre_volatility_percent=0.5, max_pre_volatility_percent=0.5)
+    with pytest.raises(ValueError, match="不能为负"):
+        DormantRule(**RULE_VALUES, min_pre_volatility_percent=-0.1)

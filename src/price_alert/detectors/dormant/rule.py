@@ -37,6 +37,7 @@ class Condition(StrEnum):
     ACTIVE = "active"
     CALM = "calm"
     VOLATILE = "volatile"
+    QUIET = "quiet"
     JUMP = "jump"
     BODY = "body"
     LAST = "last"
@@ -53,6 +54,7 @@ CONDITION_LABELS: dict[Condition, str] = {
     Condition.ACTIVE: "有成交的分钟数不足",
     Condition.CALM: "涨幅相对涨前波动的倍数不足",
     Condition.VOLATILE: "涨前波动过大（不够平稳）",
+    Condition.QUIET: "涨前波动过小（之后难有大行情）",
     Condition.JUMP: "单分钟涨幅过大",
     Condition.BODY: "总实体占比不足（影线过多）",
     Condition.LAST: "最后一分钟成交额不足",
@@ -83,6 +85,8 @@ class DormantRule:
     min_calm_multiple: float = 10.0
     # 涨前波动（%/分钟）上限，None 不限：倍数只看相对大小，挡不住涨前乱跳但涨得够多的币。
     max_pre_volatility_percent: float | None = 0.5
+    # 涨前波动（%/分钟）下限，0 即不限：涨前越活跃，提醒之后越常走出大行情（dormant_big.md），一字横盘的币之后多半不动。
+    min_pre_volatility_percent: float = 0.0
     # 窗口最后一分钟成交额下限（USDT），0 即不限：最后一分钟已没人买的，多是几笔单子拉完就停了。
     min_last_minute_quote: float = 0.0
     # 后半窗口（最后 late_minutes 根）成交额占比下限，0 即不限：成交集中在前半段、后面跟不上的容易回落。
@@ -114,6 +118,14 @@ class DormantRule:
         if self.follow_step_percent is not None and self.follow_step_percent <= 0:
             # 0 会让跟踪期内每分钟都补报。
             raise ValueError("follow_step_percent 必须大于 0")
+        if self.min_pre_volatility_percent < 0:
+            raise ValueError("min_pre_volatility_percent 不能为负")
+        if (
+            self.max_pre_volatility_percent is not None
+            and self.min_pre_volatility_percent >= self.max_pre_volatility_percent
+        ):
+            # 上下限之间没有取值，这一组永远不会提醒。
+            raise ValueError("min_pre_volatility_percent 必须小于 max_pre_volatility_percent")
         if self.follow_minutes < 1:
             raise ValueError("follow_minutes 必须至少为 1")
         if self.silent_first_wave and self.realert_step_percent is None and self.follow_step_percent is None:
@@ -225,6 +237,8 @@ def evaluate_dormant(
         failures.append(Condition.CALM)
     if rule.max_pre_volatility_percent is not None and pre_volatility_percent > rule.max_pre_volatility_percent:
         failures.append(Condition.VOLATILE)
+    if pre_volatility_percent < rule.min_pre_volatility_percent:
+        failures.append(Condition.QUIET)
     if max_minute_change > rule.max_minute_change_percent:
         failures.append(Condition.JUMP)
     if body_ratio < rule.min_body_ratio:

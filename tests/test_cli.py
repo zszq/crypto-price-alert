@@ -392,6 +392,11 @@ def test_simulated_slow_group_satisfies_extreme_thresholds(slow):
             "min_late_quote_share": 0.9,
         },
         {"window_minutes": 15, "min_active_minutes": 15, "min_late_quote_share": 0.4, "min_last_minute_quote": 1000},
+        # 涨前波动下限：合成横盘要在下限与上限、涨幅 ÷ 倍数门槛之间来回跳。
+        {"min_pre_volatility_percent": 0.3, "max_pre_volatility_percent": None, "min_change_percent": 10},
+        {"min_pre_volatility_percent": 0.3, "max_pre_volatility_percent": 0.5},
+        # 下限 × 倍数（15%）高于按涨幅门槛算的模拟涨幅（12%），模拟要把涨幅提上去。
+        {"min_pre_volatility_percent": 1.5, "max_pre_volatility_percent": None},
     ],
 )
 def test_simulated_dormant_satisfies_extreme_thresholds(main):

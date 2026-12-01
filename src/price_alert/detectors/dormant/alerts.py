@@ -110,6 +110,8 @@ def describe_calm(rule: DormantRule) -> list[str]:
     parts = []
     if rule.max_pre_volatility_percent is not None:
         parts.append(f"涨前 {CALM_MINUTES} 分钟平均每分钟波动 ≤ {rule.max_pre_volatility_percent:g}%")
+    if rule.min_pre_volatility_percent > 0:
+        parts.append(f"涨前 {CALM_MINUTES} 分钟平均每分钟波动 ≥ {rule.min_pre_volatility_percent:g}%")
     if rule.min_calm_multiple > 0:
         parts.append(f"涨幅 ≥ 涨前 {CALM_MINUTES} 分钟平均每分钟波动的 {rule.min_calm_multiple:g} 倍")
     return parts

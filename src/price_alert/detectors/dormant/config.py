@@ -30,6 +30,8 @@ class DormantRuleConfig(BaseModel):
     min_calm_multiple: float
     # 涨前波动（窗口之前 240 分钟平均每分钟真实波幅，百分比）上限：涨前来回乱跳的币不报；null 即不限。
     max_pre_volatility_percent: float | None
+    # 涨前波动下限（百分比）：涨前越活跃，提醒之后越常走出大行情，一字横盘的币之后多半不动；0 即不限。
+    min_pre_volatility_percent: float
     # 窗口最后一分钟成交额下限（USDT）：最后一分钟没人买的多是几笔单子拉完就停；0 即不限。
     min_last_minute_quote: float
     # 后半窗口（最后 ⌈窗口/2⌉ 分钟）成交额占比下限：成交集中在前半段的容易回落；0 即不限。
@@ -50,6 +52,10 @@ class DormantRuleConfig(BaseModel):
         if self.min_change_percent > self.window_minutes * self.max_minute_change_percent:
             # 每分钟都涨到上限也凑不够窗口涨幅（按单利近似），这组门槛永远不会提醒。
             raise ValueError("min_change_percent 不能大于 window_minutes × max_minute_change_percent")
+        cap = self.max_pre_volatility_percent
+        if cap is not None and self.min_pre_volatility_percent >= cap:
+            # 上下限之间没有取值，这一组永远不会提醒。
+            raise ValueError("min_pre_volatility_percent 必须小于 max_pre_volatility_percent")
         follow = getattr(self, "follow_step_percent", None)  # 只有慢启动一组有跟踪补报
         if self.silent_first_wave and self.realert_step_percent is None and follow is None:
             # 没有第 N 波也没有跟踪补报，第 2 波永远不会出现，这一组就一条都不报。
@@ -68,6 +74,7 @@ class DormantRuleConfig(BaseModel):
             min_body_ratio=self.min_body_ratio,
             min_calm_multiple=self.min_calm_multiple,
             max_pre_volatility_percent=self.max_pre_volatility_percent,
+            min_pre_volatility_percent=self.min_pre_volatility_percent,
             min_last_minute_quote=self.min_last_minute_quote,
             min_late_quote_share=self.min_late_quote_share,
             cooldown_minutes=self.cooldown_minutes,
@@ -92,6 +99,7 @@ class DormantMainConfig(DormantRuleConfig):
     min_body_ratio: float = Field(default=0.6, ge=0, le=1)
     min_calm_multiple: float = Field(default=10.0, ge=0)
     max_pre_volatility_percent: float | None = Field(default=0.5, gt=0)
+    min_pre_volatility_percent: float = Field(default=0, ge=0)
     min_last_minute_quote: float = Field(default=0, ge=0)
     # 必须小于 1：等于 1 要求前半窗口一笔成交都没有，那就不是「拉升中持续有人买」了。
     min_late_quote_share: float = Field(default=0, ge=0, lt=1)
@@ -121,6 +129,7 @@ class DormantSlowConfig(DormantRuleConfig):
     min_body_ratio: float = Field(default=0, ge=0, le=1)
     min_calm_multiple: float = Field(default=0, ge=0)
     max_pre_volatility_percent: float | None = Field(default=0.2, gt=0)
+    min_pre_volatility_percent: float = Field(default=0, ge=0)
     min_last_minute_quote: float = Field(default=0, ge=0)
     min_late_quote_share: float = Field(default=0.5, ge=0, lt=1)
     # 效率（净涨幅的价差 ÷ 逐分钟收盘价差绝对值之和）下限：来回拉扯的不报；0 即不限。

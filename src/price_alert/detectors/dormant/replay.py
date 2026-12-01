@@ -119,13 +119,15 @@ def _closeness(evaluation: DormantEvaluation, rule: DormantRule) -> tuple[int, f
     body = metrics.body_ratio / rule.min_body_ratio if rule.min_body_ratio > 0 else 1.0
     cap = rule.max_pre_volatility_percent
     volatile = cap / max(metrics.pre_volatility_percent, 1e-9) if cap is not None else 1.0
-    last = metrics.last_minute_quote / rule.min_last_minute_quote if rule.min_last_minute_quote > 0 else 1.0
+    floor = rule.min_pre_volatility_percent
+    quiet = metrics.pre_volatility_percent / floor if floor > 0 else 1.0
+    last =metrics.last_minute_quote / rule.min_last_minute_quote if rule.min_last_minute_quote > 0 else 1.0
     late = metrics.late_quote_share / rule.min_late_quote_share if rule.min_late_quote_share > 0 else 1.0
     efficiency = metrics.efficiency / rule.min_efficiency if rule.min_efficiency > 0 else 1.0
     ratio = metrics.volume_ratio / rule.min_volume_ratio if rule.min_volume_ratio > 0 else 1.0
     retrace = rule.max_retrace / max(metrics.retrace, 1e-9) if rule.max_retrace is not None else 1.0
     # 达标的项不参与比较：倍数可能是无穷大，跳空小的分钟比值也会很大，都与「差多少」无关。
-    values = (quote, change, active, calm, jump, body, volatile, last, late, efficiency, ratio, retrace)
+    values = (quote, change, active, calm, jump, body, volatile, quiet, last, late, efficiency, ratio, retrace)
     shortfalls = [min(value, 1.0) for value in values]
     return (-len(metrics.failures), min(shortfalls))
 

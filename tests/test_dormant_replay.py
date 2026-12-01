@@ -1,11 +1,17 @@
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
 
 from price_alert.common.formatting import BEIJING_TIME
 from price_alert.common.models import Candle
-from price_alert.detectors.dormant.replay import plan_dormant_replay, render_dormant_replay, run_dormant_replay
-from price_alert.detectors.dormant.rule import PRIOR_MINUTES, DormantGroup, DormantRule
+from price_alert.detectors.dormant.replay import (
+    _closeness,
+    plan_dormant_replay,
+    render_dormant_replay,
+    run_dormant_replay,
+)
+from price_alert.detectors.dormant.rule import PRIOR_MINUTES, Condition, DormantGroup, DormantRule
 
 START = datetime(2026, 10, 21, 14, 50, tzinfo=BEIJING_TIME)
 # 固定“当前时间”：回放会检查区间是否超出 Gate 的保留范围，不能依赖真实时钟。
@@ -73,3 +79,26 @@ def test_two_groups_share_one_replay_and_render_separately():
     ]
     assert "【冷门启动】" in text and "【冷门慢启动】" in text
     assert "冷门慢启动：之前 24 小时成交额" in text and "效率 1.00 量比" in text
+
+
+def test_closest_minute_accounts_for_volatility_floor():
+    # 两分钟都只差涨前波动下限：0.29% 只差一点，0.05% 差得远，最接近触发应是前者。
+    rule = DormantRule(
+        window_minutes=3, max_prior_quote=10_000, min_window_quote=1_000, min_active_minutes=2,
+        min_pre_volatility_percent=0.3, max_pre_volatility_percent=None, min_calm_multiple=0,
+    )
+    base = run_dormant_replay(
+        (rule,),
+        plan_dormant_replay("IRYS_USDT", START, START + timedelta(minutes=8), (rule,), NOW),
+        candles(START - timedelta(minutes=PRIOR_MINUTES + 3), [1.0] * (PRIOR_MINUTES + 3), 5.0)
+        + candles(START, [1.03, 1.06, 1.09, 1.12] + [1.12] * 4, 500.0),
+        price_decimals=4,
+    )
+    # 横盘一字不动，拉升够了的那一分钟只差下限这一条。
+    failed = next(
+        item for item in base.evaluations if item.metrics is not None and item.metrics.failures == (Condition.QUIET,)
+    )
+    near = replace(failed, metrics=replace(failed.metrics, pre_volatility_percent=0.29))
+    far = replace(failed, metrics=replace(failed.metrics, pre_volatility_percent=0.05))
+
+    assert _closeness(near, rule) > _closeness(far, rule)
