@@ -94,6 +94,30 @@ def test_cooldown_is_shared_between_surge_and_drop():
     assert alerts == []
 
 
+def test_per_direction_cooldown_lets_opposite_move_through_but_still_holds_same_direction():
+    instance = AtrSpikeDetector(
+        atr_period=3,
+        candle_interval_seconds=60,
+        max_atr_age_seconds=180,
+        windows=[short_window(cooldown_per_direction=True)],
+    )
+    instance.add_symbol("BTC_USDT", history(1.0), 1_000_000_000)
+    assert feed_window(instance, "BTC_USDT", 101.0)[0].direction == "surge"
+    start = BASE + timedelta(minutes=3)
+
+    def feed(price: float, seconds: range) -> list:
+        alerts = []
+        for second in seconds:
+            alerts.extend(instance.add_tick(PriceTick("BTC_USDT", price, 1.0, start + timedelta(seconds=second))))
+        return alerts
+
+    # 急涨后的冷却不挡急跌；急跌报出后同方向照样冷却。
+    assert [alert.direction for alert in feed(99.0, range(14, 26))] == ["drop"]
+    # 急涨自己的冷却（120 秒）还没过，再次急涨不报。
+    assert feed(101.0, range(26, 30)) == []
+    assert "急涨、急跌分开算" in describe_rule(instance.windows[0])
+
+
 def test_requires_consecutive_completed_seconds_before_alerting():
     instance = detector()
     instance.add_symbol("BTC_USDT", history(1.0), 1_000_000_000)

@@ -120,32 +120,26 @@ def test_launch_f1_yaml_runs_both_launch_directions_on_its_own_file(monkeypatch)
     assert config.alerts.jsonl_path not in others
 
 
-def test_instant_alt_yaml_runs_only_instant_on_its_own_file(monkeypatch):
-    # 备选与日常监控的瞬时异动同时运行对照，只能有瞬时异动一个检测器，且不能与其他实例写同一个 JSONL。
+def test_default_instant_is_single_30s_window_with_per_direction_cooldown(monkeypatch):
+    # 研究第十四、十六轮：日常监控只留 30 秒窗口，冷却 180 秒、急涨急跌分开算，
+    # 并且确实传到了检测器上（代码默认不分方向）。
     monkeypatch.delenv("PRICE_ALERT_WEBHOOK_URL", raising=False)
-    config_dir = Path(__file__).resolve().parents[1] / "config"
 
-    config = load_config(config_dir / "instant-alt.yaml")
+    config = load_config(DEFAULT_CONFIG)
 
-    assert [entry.name for entry in build_detectors(config)] == ["瞬时异动"]
-    others = {
-        load_config(path).alerts.jsonl_path
-        for path in (DEFAULT_CONFIG, config_dir / "launch-trade.yaml", config_dir / "launch-f1.yaml")
-    }
-    assert config.alerts.jsonl_path not in others
-    short, long = config.instant.short_window, config.instant.long_window
-    assert (short.lookback_seconds, short.min_change_percent, short.confirmation_seconds, short.min_atr_percent) == (
-        10,
-        2.5,
-        1,
-        1.3,
-    )
-    assert (long.lookback_seconds, long.min_change_percent, long.confirmation_seconds, long.min_atr_percent) == (
-        30,
-        3.0,
-        1,
-        1.3,
-    )
+    assert not AppConfig().instant.short_window.cooldown_per_direction
+    (entry,) = [entry for entry in build_detectors(config) if entry.name == "瞬时异动"]
+    (window,) = entry.detector.windows
+    assert (
+        window.lookback_seconds,
+        window.min_change_percent,
+        window.trigger_atr_multiple,
+        window.confirmation_seconds,
+        window.min_window_trades,
+        window.min_atr_percent,
+        window.cooldown_seconds,
+        window.cooldown_per_direction,
+    ) == (30, 3.0, 1.0, 1, 15, 1.3, 180, True)
 
 
 ULTRA_SHORT = (60, 1.0, 4.0, 2, 30, 60, 1.6)
@@ -197,9 +191,9 @@ def test_default_config_runs_ultra_alongside_instant(monkeypatch):
     assert config.ultra.long_window.after_short_step_percent == 2.0
     long = entries["超短提醒"].detector.windows[1]
     assert (long.name, long.after_short_step_percent) == ("long", 2.0)
-    # 单独的实例（放量、瞬时异动备选）没写 ultra 段，不会多出一个超短提醒。
+    # 单独的放量实例没写 ultra 段，不会多出一个超短提醒。
     config_dir = DEFAULT_CONFIG.parent
-    for name in ("launch-trade.yaml", "launch-f1.yaml", "instant-alt.yaml"):
+    for name in ("launch-trade.yaml", "launch-f1.yaml"):
         assert "超短提醒" not in [entry.name for entry in build_detectors(load_config(config_dir / name))]
 
 

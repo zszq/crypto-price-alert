@@ -29,6 +29,9 @@ class WindowConfig(BaseModel):
     min_trade_burst_ratio: float | None = Field(default=None, gt=0, lt=MAX_BURST_RATIO)
     # ATR 占价格比例的下限（%）：只报平时就在动的合约，代码默认不判。
     min_atr_percent: float | None = Field(default=None, gt=0, le=100)
+    # 冷却按方向分开算（急涨后的冷却不挡急跌）；代码默认不分，保持原有行为。
+    # 研究第十六轮：冷却拉长时不分方向会漏掉反方向的新行情。
+    cooldown_per_direction: bool = False
 
     @model_validator(mode="after")
     def validate_confirmation(self) -> WindowConfig:

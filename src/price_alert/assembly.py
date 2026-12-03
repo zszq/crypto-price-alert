@@ -56,6 +56,7 @@ def build_windows(spike: AtrSpikeConfig, cooldown_seconds: int | None = None) ->
             min_atr_percent=window.min_atr_percent,
             # 只有超短提醒的长窗口（UltraLongWindowConfig）有这一项，瞬时、短时异动的窗口没有、即不拦。
             after_short_step_percent=getattr(window, "after_short_step_percent", None),
+            cooldown_per_direction=window.cooldown_per_direction,
         )
         for name, window in configured
     ]

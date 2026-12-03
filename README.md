@@ -57,7 +57,7 @@ ATR 异动强度 = |当前完整秒 VWAP - N 秒前完整秒 VWAP| / Wilder ATR
 
 ### 超短提醒：1 ~ 3 分钟里走出来的大幅单边行情
 
-日常配置里瞬时异动的两个窗口是 10 秒与 30 秒（研究第九轮），上面说的 3 分钟长窗口被占掉了，1 ~ 3 分钟里走出来的单边行情就不再提醒。超短提醒把它单独做成一个检测器补回来：判定代码与瞬时异动相同（两个窗口各自判定、各自冷却，规则同上文「长窗口」；日常配置另让 3 分钟窗口避开 1 分钟窗口刚同方向报过的行情，见下），合约池、冷却、秒级数据与瞬时异动各自独立，不带连续提醒。配置段是 `ultra`（`config/default/ultra.yaml`），提醒标签为 `[超短急涨]` / `[超短急跌]`，JSONL/Webhook 里 `kind` 为 `ultra`、`window` 为 `short` / `long`，提示音是专属的颤音琴和音（两个窗口同一个音，见「提示音」）；回放用 `ultra-replay`。
+日常配置里瞬时异动只留一个 30 秒窗口（研究第九、十四轮），上面说的 3 分钟长窗口没有开，1 ~ 3 分钟里走出来的单边行情就不再提醒。超短提醒把它单独做成一个检测器补回来：判定代码与瞬时异动相同（两个窗口各自判定、各自冷却，规则同上文「长窗口」；日常配置另让 3 分钟窗口避开 1 分钟窗口刚同方向报过的行情，见下），合约池、冷却、秒级数据与瞬时异动各自独立，不带连续提醒。配置段是 `ultra`（`config/default/ultra.yaml`），提醒标签为 `[超短急涨]` / `[超短急跌]`，JSONL/Webhook 里 `kind` 为 `ultra`、`window` 为 `short` / `long`，提示音是专属的颤音琴和音（两个窗口同一个音，见「提示音」）；回放用 `ultra-replay`。
 
 - 代码默认值即研究选出的两组，合约池 > 5M，两个窗口都只报平时就波动大的合约：
   - 短窗口 1 分钟（第十一轮）：涨跌 ≥ 4% 且 ≥ 1 ATR、窗口成交 ≥ 30 笔、连续 2 秒、冷却 60 秒、ATR ≥ 价格的 1.6%；
@@ -281,17 +281,6 @@ Windows 可以双击 `start-monitor.bat`，或者运行：
 .\.venv\Scripts\python.exe -m price_alert.cli launch-replay RLC --start "2026-10-05 17:30" --config config/launch-f1.yaml
 ```
 
-### 待验证的瞬时异动备选
-
-`config/instant-alt.yaml` 存的是 [research/move_accuracy/move_accuracy.md](research/move_accuracy/move_accuracy.md) 第十七节（第九轮）的备选：10 秒 2.5% + 30 秒 3.0%，两个窗口都确认 1 秒、ATR 占价格 ≥ 1.3%，合约池 500 万。它只开瞬时异动，提醒写到 `data/alerts/instant-alt.jsonl`。日常监控的 `config/default/instant.yaml` 取的是同一轮选中的 10 秒 3.0% + 30 秒 4.0%。样本外（2022-04~09）备选每天约 77 条、提醒后 30 分钟内任一方向 ≥ 5% 的占 88.2%；选中的那组每天约 45 条、占 91.3%。可以与日常监控同时运行对照，或用回放对照同一段行情：
-
-```powershell
-.\.venv\Scripts\python.exe -m price_alert.cli run --config config/instant-alt.yaml
-.\.venv\Scripts\python.exe -m price_alert.cli instant-replay QNT --start "2026-09-29 09:25" --end "2026-09-29 09:36" --config config/instant-alt.yaml
-```
-
-也可以双击 `start-instant-alt.bat`。
-
 查看当前满足成交额条件的合约：
 
 ```powershell
@@ -502,7 +491,8 @@ $env:PRICE_ALERT_WEBHOOK_URL = "https://example.com/your-webhook"
   - `min_change_percent`：触发所需的最低实际涨跌幅，与 ATR 倍数同时满足；
   - `confirmation_seconds`：超过门槛后需要连续确认的秒数，不能大于 `lookback_seconds`；
   - `min_window_trades`：窗口内最低成交笔数；
-  - `cooldown_seconds`：该窗口提醒后的同一合约冷却时间，不分涨跌方向；
+  - `cooldown_seconds`：该窗口提醒后的同一合约冷却时间，默认不分涨跌方向；
+  - `cooldown_per_direction`：冷却按方向分开算（默认 false）：开启后急涨后的冷却只挡急涨、不挡急跌，反之亦然。冷却调到几分钟时，不分方向会把反方向那段新行情的第一条挡掉（研究第十五、十六轮，见 [move_accuracy.md](research/move_accuracy/move_accuracy.md) 第二十三、二十四节）；`check-config` 与回放的规则说明会标出「急涨、急跌分开算」；
   - `prior_seconds` / `min_prior_move_percent`：前置走势，窗口开始前 `prior_seconds` 秒（60~3600，默认 300）到窗口基准价逆着急动方向至少走了多少（百分比，null 不判），见上文「短时异动」；
   - `min_trade_burst_ratio`：最近 1 分钟成交笔数 ÷ 最近 1 小时每分钟平均笔数的下限，null 不判，必须小于 60；
   - `min_atr_percent`：判定所用 ATR ÷ 这一秒价格的下限（%，即合约最近每分钟的平均波幅），null 不判（`instant`、`spike` 代码默认不判，`ultra` 短窗口默认 1.6、长窗口默认 2），必须大于 0；与两个附加条件一样只拦这一秒、不清零确认；
@@ -566,7 +556,6 @@ config/default/              日常监控配置（目录下全部 .yaml 合并�
 └── reversal.yaml            反弹回落
 config/launch-trade.yaml     交易用的放量启动实例（只开放量上涨，参数取 S5）
 config/launch-f1.yaml        待验证的放量参数（launch_grid.md 第二轮 F1，只开放量启动，与日常监控同时运行对照）
-config/instant-alt.yaml      待验证的瞬时异动备选（move_accuracy.md 第十七节，只开瞬时异动，与日常监控同时运行对照）
 src/price_alert/              分层：common ← exchange ← detectors ← notify ← 顶层（回放、模拟经 assembly 组装检测器）
 ├── cli.py                   run/universe/check-config/simulate/replay/instant-replay/ultra-replay/trend-replay/launch-replay/dormant-replay/reversal-replay/sounds
 ├── config.py                汇总各配置段（AppConfig）与读取 YAML

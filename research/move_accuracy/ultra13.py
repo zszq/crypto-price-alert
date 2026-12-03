@@ -55,7 +55,9 @@ class ShortIndex:
 
     时间是行的 t（触发结算的成交时间，即检测器的提醒时间）；价格是被判定那一秒（行的 sec）的 VWAP，即提醒价。"""
 
-    def __init__(self, stems: np.ndarray, ts: np.ndarray, ds: np.ndarray, secs: np.ndarray):
+    def __init__(self, stems: np.ndarray, ts: np.ndarray, ds: np.ndarray, secs: np.ndarray, block: float = BLOCK):
+        # block：短窗口提醒后长窗口被拦的时长（检测器里是长窗口的冷却）；第十四轮瞬时异动用 30 / 120 秒
+        self.block = block
         self.by: dict[tuple[str, int], tuple[np.ndarray, np.ndarray]] = {}
         stems, ts, ds, secs = stems.astype(str), ts.astype(float), ds.astype(int), secs.astype(np.int64)
         for stem in np.unique(stems):
@@ -66,23 +68,23 @@ class ShortIndex:
                     self.by[(stem, d)] = (ts[m][order], second_vwap(stem, secs[m][order]))
 
     @classmethod
-    def of_rows(cls, rows, idx: np.ndarray) -> ShortIndex:
-        return cls(np.array(rows.symbols)[rows.group[idx]], rows["t"][idx], rows["dir"][idx], rows["sec"][idx])
+    def of_rows(cls, rows, idx: np.ndarray, block: float = BLOCK) -> ShortIndex:
+        return cls(np.array(rows.symbols)[rows.group[idx]], rows["t"][idx], rows["dir"][idx], rows["sec"][idx], block)
 
     def latest(self, stem: str, d: int, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """每个 t 在 (t − BLOCK, t] 内最近一条同方向 1 分钟提醒的价格（没有为 NaN）与是否存在。"""
+        """每个 t 在 (t − block, t] 内最近一条同方向短窗口提醒的价格（没有为 NaN）与是否存在。"""
         st, sp = self.by.get((stem, d), (np.empty(0), np.empty(0)))
         if not len(st):
             return np.full(len(t), np.nan), np.zeros(len(t), bool)
         j = np.searchsorted(st, t, "right") - 1
-        has = (j >= 0) & (t - st[np.maximum(j, 0)] < BLOCK)
+        has = (j >= 0) & (t - st[np.maximum(j, 0)] < self.block)
         return np.where(has, sp[np.maximum(j, 0)], np.nan), has
 
 
-def gate(index: ShortIndex, step: float | None):
-    """3 分钟窗口的附加条件：ATR 占比 ≥ 2%，且没有被最近的同方向 1 分钟提醒拦下（step 为 None 时一律拦）。"""
+def gate(index: ShortIndex, step: float | None, atr_pct: float = LONG_ATR_PCT):
+    """长窗口的附加条件：ATR 占比 ≥ atr_pct，且没有被最近的同方向短窗口提醒拦下（step 为 None 时一律拦）。"""
     def ok(rows, idx):
-        base = rows["atrpct"][idx] >= LONG_ATR_PCT
+        base = rows["atrpct"][idx] >= atr_pct
         stems = np.array(rows.symbols)[rows.group[idx]]
         t, d, sec = rows["t"][idx].astype(float), rows["dir"][idx].astype(int), rows["sec"][idx]
         blocked = np.zeros(len(idx), bool)

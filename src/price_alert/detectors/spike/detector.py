@@ -26,6 +26,8 @@ from price_alert.detectors.spike.windows import (
 # 基准桶允许比目标时刻早的秒数：成交稀疏时恰好落在目标秒上的桶未必存在，差一两秒不影响位移的含义。
 BASELINE_TOLERANCE_SECONDS = 2
 Direction = Literal["surge", "drop"]
+_CooldownKey = tuple[str, WindowName] | tuple[str, WindowName, Direction]
+
 
 class _SecondHistory:
     """每个有成交的秒：时间（Unix 秒）、最后成交价、到这一秒为止的累计成交笔数，按时间递增。
@@ -204,8 +206,9 @@ class AtrSpikeDetector:
         self._fill_limit = min(window.lookback_seconds for window in self.windows)
         self._candle_interval = timedelta(seconds=candle_interval_seconds)
         self._states: dict[str, _SymbolState] = {}
-        # 按（合约, 窗口）记录上次提醒：短窗口频繁提醒不能把长窗口的冷却一直续上。
-        self._last_alert: dict[tuple[str, WindowName], datetime] = {}
+        # 按（合约, 窗口）记录上次提醒：短窗口频繁提醒不能把长窗口的冷却一直续上；
+        # 窗口设了 cooldown_per_direction 时再分方向（_cooldown_key）。
+        self._last_alert: dict[_CooldownKey, datetime] = {}
         # 有窗口设了 after_short_step_percent 时，按（合约, 方向）记短窗口上次提醒的时间与价格；
         # 分方向记：急涨刚报过又急跌，急跌那条不能把更早的急涨记录挤掉。与冷却记录一样不随合约移出清除。
         self._track_short = any(window.after_short_step_percent is not None for window in self.windows)
@@ -567,7 +570,7 @@ class AtrSpikeDetector:
             if evaluation.outcome is not Outcome.ALERT:
                 continue
             window = self.windows[index]
-            key = (symbol, window.name)
+            key = self._cooldown_key(symbol, window, evaluation)
             previous_alert = self._last_alert.get(key)
             after_short = None
             if previous_alert is not None and timestamp - previous_alert < self._cooldowns[index]:
@@ -596,6 +599,14 @@ class AtrSpikeDetector:
             for evaluation in evaluations:
                 self._observer(evaluation)
         return alerts
+
+    @staticmethod
+    def _cooldown_key(symbol: str, window: SpikeWindow, evaluation: WindowEvaluation) -> _CooldownKey:
+        if not window.cooldown_per_direction:
+            return (symbol, window.name)
+        # 走到 ALERT 的判定一定带涨跌幅；方向与提醒的 direction 同一口径。
+        assert evaluation.change_percent is not None
+        return (symbol, window.name, "surge" if evaluation.change_percent > 0 else "drop")
 
     def _after_short(
         self,

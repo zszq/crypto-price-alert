@@ -48,6 +48,9 @@ class SpikeWindow:
     # 只用于长窗口：短窗口同方向提醒后、本窗口冷却时长内，这一秒价格须比那条提醒顺方向再走远这么多（%）才报；None 不拦。
     # 同一段行情短窗口已经报过，长窗口再报一次没有新信息；又走了一大段则是新的一段，照报。
     after_short_step_percent: float | None = None
+    # 冷却按方向分开算：急涨后的冷却不挡急跌，反之亦然。
+    # 冷却一长，不分方向会把反方向那段新行情的第一条挡掉（研究第十六轮）。
+    cooldown_per_direction: bool = False
 
     def __post_init__(self) -> None:
         # 检测器直接信任这些值做时间运算，非法组合在构造时拦下，比运行中静默不提醒更容易发现。
@@ -105,7 +108,7 @@ def describe_rule(window: SpikeWindow) -> str:
         f"{WINDOW_LABELS[window.name]}：{describe_window(window.lookback_seconds)}内涨跌 ≥ "
         f"{window.min_change_percent:g}% 且 ≥ {window.trigger_atr_multiple:g} ATR，"
         f"窗口成交 ≥ {window.min_window_trades} 笔，连续 {window.confirmation_seconds} 秒{extra}，"
-        f"冷却 {window.cooldown_seconds} 秒"
+        f"冷却 {window.cooldown_seconds} 秒{'（急涨、急跌分开算）' if window.cooldown_per_direction else ''}"
     )
 
 
