@@ -550,6 +550,79 @@ def test_long_cooldown_does_not_delay_a_new_short_move():
     assert [alert.window for alert in alerts] == ["long", "short"]
 
 
+def fired(alerts) -> list[tuple[str, str, int]]:
+    start = BASE + timedelta(minutes=3)
+    return [(alert.window, alert.direction, int((alert.timestamp - start).total_seconds())) for alert in alerts]
+
+
+def test_long_window_is_held_after_same_direction_short_alert():
+    evaluations = []
+    instance = detector(long_window(after_short_step_percent=2.0), observer=evaluations.append)
+    instance.add_symbol("BTC_USDT", history(1.0), 1_000_000_000)
+
+    # 第 41 秒跳到 103 后横住：两个窗口第 43 秒同时满足，短窗口已报，长窗口同一段行情不再报。
+    prices = {second: 100.0 for second in range(41)} | {second: 103.0 for second in range(41, 90)}
+    alerts = feed_prices(instance, "BTC_USDT", prices)
+
+    assert fired(alerts) == [("short", "surge", 43)]
+    held = [item for item in evaluations if item.window == "long" and item.outcome is Outcome.AFTER_SHORT]
+    # 判定记录按被结算的那一秒（第 42 秒）记，提醒时间是结算它的第 43 秒。
+    assert held and held[0].second == BASE + timedelta(minutes=3, seconds=42)
+
+
+def test_long_window_reports_once_price_moves_further_than_the_step():
+    instance = detector(long_window(after_short_step_percent=2.0))
+    instance.add_symbol("BTC_USDT", history(1.0), 1_000_000_000)
+
+    # 短窗口第 43 秒在 103 报过；第 60 秒起涨到 105.1，比 103 再走远约 2.04%，长窗口照报（短窗口还在冷却）。
+    prices = {second: 100.0 for second in range(41)} | {second: 103.0 for second in range(41, 60)}
+    prices |= {second: 105.1 for second in range(60, 70)}
+    alerts = feed_prices(instance, "BTC_USDT", prices)
+
+    assert [(window, direction) for window, direction, _ in fired(alerts)] == [("short", "surge"), ("long", "surge")]
+    assert alerts[1].price == pytest.approx(105.1)
+    assert 60 <= fired(alerts)[1][2] < 70
+    # 放行的提醒写明是比短窗口那条提醒又走了一段，普通提醒不带。
+    assert alerts[1].after_short_change_percent == pytest.approx((105.1 / 103 - 1) * 100)
+    assert alerts[1].after_short_seconds == 10
+    assert format_spike_alert(alerts[1]).startswith("[短时急涨·持续] ")
+    assert format_spike_alert(alerts[1]).endswith(" | 比10秒提醒再涨 2.04%")
+    assert alerts[0].after_short_change_percent is None and "提醒再" not in format_spike_alert(alerts[0])
+    assert alerts[0].label == "短时急涨"
+    assert alerts[1].to_dict()["after_short_change_percent"] == pytest.approx(2.0388, abs=1e-4)
+
+
+def test_long_window_is_not_held_by_opposite_short_alert_or_after_the_block():
+    instance = detector(long_window(after_short_step_percent=2.0))
+    instance.add_symbol("BTC_USDT", history(1.0), 1_000_000_000)
+
+    # 短窗口第 43 秒报急涨；第 51 秒起跌到 97.5，长窗口的急跌不受那条急涨拦（短窗口冷却不分方向，不报）。
+    prices = {second: 100.0 for second in range(41)} | {second: 103.0 for second in range(41, 51)}
+    prices |= {second: 97.5 for second in range(51, 60)}
+    alerts = feed_prices(instance, "BTC_USDT", prices)
+    assert [(window, direction) for window, direction, _ in fired(alerts)] == [("short", "surge"), ("long", "drop")]
+    # 不是被短窗口拦过再放行的，不带「再跌」，也不标「持续」。
+    assert alerts[1].after_short_change_percent is None and alerts[1].label == "短时急跌"
+
+    # 拦截时长等于长窗口冷却：冷却 10 秒时，第 43 秒的短窗口提醒只拦到第 52 秒，之后行情仍在门槛之上就照报。
+    instance = detector(long_window(after_short_step_percent=2.0, cooldown_seconds=10))
+    instance.add_symbol("BTC_USDT", history(1.0), 1_000_000_000)
+    prices = {second: 100.0 for second in range(41)} | {second: 103.0 for second in range(41, 70)}
+    alerts = feed_prices(instance, "BTC_USDT", prices)
+    assert fired(alerts)[0] == ("short", "surge", 43)
+    assert fired(alerts)[1][:2] == ("long", "surge") and 53 <= fired(alerts)[1][2] <= 55
+    # 拦截时长过了才报的不算「再涨」。
+    assert alerts[1].after_short_change_percent is None
+
+
+def test_after_short_step_is_only_for_the_long_window():
+    with pytest.raises(ValueError, match="after_short_step_percent"):
+        short_window(after_short_step_percent=2.0)
+    with pytest.raises(ValueError, match="after_short_step_percent"):
+        long_window(after_short_step_percent=0.0)
+    assert "短窗口同向提醒后 40 秒内须比它再走远 2%" in describe_rule(long_window(after_short_step_percent=2.0))
+
+
 def test_long_window_baseline_carries_price_through_gap_longer_than_fill_limit():
     evaluations = []
     instance = AtrSpikeDetector(

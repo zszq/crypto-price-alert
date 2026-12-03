@@ -6,6 +6,7 @@
   连续提醒是短窗口的音连敲两下。数量最多，音量最小。
 - 短时异动（短、长窗口同一个音）：拇指琴音色（基音之外只有一个很高、衰减很快的分音，比木琴圆润、余音稍长），
   敲一下。比瞬时异动少得多，响一点。
+- 超短提醒（短、长窗口同一个音）：颤音琴音色（余音长、带一点金属感），两个音同时敲出一个纯五度和音，音量同短时异动。
 - 趋势（新成立、延续）：清亮但不刺耳的钟音。新成立敲一下，延续连敲两下（与连续提醒一样，“两下”表示延续）。
 - 放量启动：明亮的号角音色快速上行琶音（大三和弦），音量最大，最醒目，但收得干脆。
 - 冷门启动：簧管音色（只有奇次谐波，比号角空、闷）三个音一步一步上行，时长与放量启动相同、音量稍小：
@@ -35,11 +36,14 @@ from price_alert.detectors.reversal.alerts import ReversalAlert
 from price_alert.detectors.spike.streak import StreakAlert
 from price_alert.detectors.trend.alerts import TrendAlert
 
-SoundName = Literal["short", "long", "streak", "spike", "trend", "trend_continuing", "reversal", "dormant", "launch"]
+SoundName = Literal[
+    "short", "long", "streak", "ultra", "spike", "trend", "trend_continuing", "reversal", "dormant", "launch"
+]
 SOUND_NAMES: tuple[SoundName, ...] = (
     "short",
     "long",
     "streak",
+    "ultra",
     "spike",
     "trend",
     "trend_continuing",
@@ -51,6 +55,7 @@ SOUND_LABELS: dict[SoundName, str] = {
     "short": "瞬时异动·短窗口",
     "long": "瞬时异动·长窗口",
     "streak": "连续提醒",
+    "ultra": "超短提醒",
     "spike": "短时异动",
     "trend": "趋势提醒",
     "trend_continuing": "趋势提醒·延续",
@@ -64,6 +69,8 @@ SOUND_PRIORITY: dict[SoundName, int] = {
     "long": 0,
     # 短时异动比瞬时异动少、提醒后更常沿提醒方向继续走，比瞬时异动重要；仍让位于趋势。
     "spike": 1,
+    # 超短提醒比瞬时异动少、报了多半有大波动，与短时异动同级（两者互不打断）。
+    "ultra": 1,
     "trend": 2,
     "trend_continuing": 2,
     "streak": 3,
@@ -119,6 +126,9 @@ STREAK_PEAK = 0.6
 KALIMBA = (_Partial(1.0, 1.0, 0.24), _Partial(5.4, 0.18, 0.025), _Partial(2.0, 0.08, 0.10))
 # 短时异动的音量：介于瞬时异动与连续提醒之间。
 SPIKE_PEAK = 0.55
+# 颤音琴：基音余音长，只带一个 4 倍、较快衰减的金属分音；没有钟音的 2、2.76 倍分音，也没有木琴的短促，
+# 与其他音色都分得开。用在 G5、D6 上时 4 倍分音约 3.1kHz、4.7kHz，都在刺耳的 5~10kHz 以下。
+VIBES = (_Partial(1.0, 1.0, 0.38), _Partial(4.0, 0.20, 0.06))
 # 钟音：八度泛音和 2.76 倍分音给出清亮质感；最高分音控制在 4kHz 以内（5~10kHz 的分音刺耳），只留基音又发闷。
 SOFT_BELL = (_Partial(1.0, 1.0, 0.30), _Partial(2.0, 0.30, 0.12), _Partial(2.76, 0.15, 0.06))
 # 钟音的起音：比敲击默认的 3 毫秒稍缓，削掉“叮”的冲击，又保留敲击感。
@@ -159,6 +169,15 @@ SOUND_SPECS: dict[SoundName, _SoundSpec] = {
     "streak": _SoundSpec(WOOD, (_Strike(659.0), _Strike(659.0, DOUBLE_STRIKE_GAP)), 0.6, STREAK_PEAK),
     # A5 敲一下：与瞬时异动的 E5 同样是「一声」，换了音色，高一点更醒目；余音比木琴长，要长淡出才收得住。
     "spike": _SoundSpec(KALIMBA, (_Strike(880.0),), 0.6, SPIKE_PEAK, fade_out_seconds=LONG_FADE_OUT_SECONDS),
+    # G5 + D6 同时敲（纯五度和音）：其他音效都是单音或依次敲几个音，「两个音一起响」一听就归到超短提醒；
+    # 两个窗口同一个音（与短时异动一样），音量同短时异动。
+    "ultra": _SoundSpec(
+        VIBES,
+        (_Strike(784.0), _Strike(1175.0)),
+        0.8,
+        SPIKE_PEAK,
+        fade_out_seconds=LONG_FADE_OUT_SECONDS,
+    ),
     "trend": _SoundSpec(
         SOFT_BELL,
         (_Strike(1175.0),),
@@ -218,6 +237,8 @@ def sound_for(alert: Alert) -> SoundName:
         return "trend_continuing" if alert.continuing else "trend"
     if alert.kind == "spike":
         return "spike"
+    if alert.kind == "ultra":
+        return "ultra"
     return "long" if alert.window == "long" else "short"
 
 

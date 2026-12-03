@@ -198,6 +198,43 @@ def test_simulate_skips_windows_when_spike_is_disabled(capsys):
     assert "急涨]" not in capsys.readouterr().out
 
 
+def test_simulate_ultra_alone_reports_one_alert_per_window(capsys):
+    # 超短提醒的两个窗口都带 ATR 占比下限，合成行情要能满足它；标签用自己的前缀。
+    config = AppConfig.model_validate(
+        {
+            "instant": {"enabled": False},
+            "ultra": {"enabled": True},
+            "spike": {"enabled": False},
+            "trend": {"enabled": False},
+            "launch": {"rise": {"enabled": False}},
+            "dormant": {"enabled": False},
+            "reversal": {"enabled": False},
+            "alerts": {"console_colors": False},
+        }
+    )
+
+    assert asyncio.run(cli.simulate(config)) == 2 == cli.expected_simulated_alerts(config)
+    output = capsys.readouterr().out
+    assert output.count("[超短急涨]") == 2
+    assert "1分钟内价格上涨" in output
+    assert "3分钟内价格上涨" in output
+
+
+@pytest.mark.parametrize(
+    ("command", "section"), [("replay", "spike"), ("instant-replay", "instant"), ("ultra-replay", "ultra")]
+)
+def test_spike_replay_commands_pick_their_own_section(monkeypatch, command, section):
+    captured = {}
+    config = AppConfig.model_validate({"ultra": {"enabled": True}})
+    monkeypatch.setattr(cli, "_load_config_or_exit", lambda path: config)
+    monkeypatch.setattr(cli, "replay", lambda config, args, spike: captured.update(spike=spike))
+    monkeypatch.setattr("sys.argv", ["price_alert", command, "QNT", "--start", "2026-09-28 09:25"])
+
+    cli.main()
+
+    assert captured["spike"] is getattr(config, section)
+
+
 def test_lock_path_is_per_config_file_and_default_has_no_suffix():
     assert cli.lock_path("config/default") == Path("data/price-alert.lock")
     assert cli.lock_path("config/default/") == Path("data/price-alert.lock")

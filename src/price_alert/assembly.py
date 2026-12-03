@@ -21,7 +21,8 @@ from price_alert.detectors.reversal.detector import ReversalDetector
 from price_alert.detectors.reversal.rule import CANDLE_INTERVAL as REVERSAL_INTERVAL
 from price_alert.detectors.reversal.rule import ReversalRule
 from price_alert.detectors.spike.alerts import NAMES as SPIKE_NAMES
-from price_alert.detectors.spike.config import AtrSpikeConfig, InstantConfig, WindowConfig
+from price_alert.detectors.spike.alerts import SpikeKind
+from price_alert.detectors.spike.config import AtrSpikeConfig, InstantConfig, UltraConfig, WindowConfig
 from price_alert.detectors.spike.detector import AtrSpikeDetector
 from price_alert.detectors.spike.streak import StreakRule
 from price_alert.detectors.spike.windows import SpikeWindow, WindowEvaluation, WindowName
@@ -53,6 +54,8 @@ def build_windows(spike: AtrSpikeConfig, cooldown_seconds: int | None = None) ->
             min_prior_move_percent=window.min_prior_move_percent,
             min_trade_burst_ratio=window.min_trade_burst_ratio,
             min_atr_percent=window.min_atr_percent,
+            # 只有超短提醒的长窗口（UltraLongWindowConfig）有这一项，瞬时、短时异动的窗口没有、即不拦。
+            after_short_step_percent=getattr(window, "after_short_step_percent", None),
         )
         for name, window in configured
     ]
@@ -66,11 +69,13 @@ def build_detector(
     observer: Callable[[WindowEvaluation], None] | None = None,
     streak: bool = True,
 ) -> AtrSpikeDetector:
-    """按瞬时异动（InstantConfig）或短时异动（SpikeConfig）的参数组装；只有瞬时异动带连续提醒。
+    """按瞬时异动（InstantConfig）、超短提醒（UltraConfig）或短时异动（SpikeConfig）的参数组装；只有瞬时异动带连续提醒。
 
     streak=False 不追加连续提醒，供 simulate 这类只验证单个窗口门槛的场景使用。
     """
-    instant = isinstance(spike, InstantConfig)
+    kind: SpikeKind = (
+        "instant" if isinstance(spike, InstantConfig) else "ultra" if isinstance(spike, UltraConfig) else "spike"
+    )
     return AtrSpikeDetector(
         atr_period=spike.atr_period,
         candle_interval_seconds=INTERVAL_SECONDS[spike.candle_interval],
@@ -85,7 +90,7 @@ def build_detector(
             if isinstance(spike, InstantConfig) and streak and spike.streak.enabled
             else None
         ),
-        kind="instant" if instant else "spike",
+        kind=kind,
     )
 
 
@@ -121,12 +126,17 @@ def build_reversal_detector(rule: ReversalRule) -> ReversalDetector:
     return ReversalDetector(rule)
 
 
+def spike_configs(config: AppConfig) -> tuple[AtrSpikeConfig, ...]:
+    """按 AtrSpikeDetector 跑的各段（含关闭的），顺序即 build_detectors 中的顺序；cli 的模拟、校验也按它遍历。"""
+    return (config.instant, config.ultra, config.spike)
+
+
 def build_detectors(config: AppConfig) -> list[MonitoredDetector]:
-    """实时监控运行的全部检测器，顺序固定为瞬时异动、短时异动、放量上涨、放量下跌、趋势、冷门启动、反弹回落；
+    """实时监控运行的全部检测器，顺序固定为瞬时异动、超短提醒、短时异动、放量上涨、放量下跌、趋势、冷门启动、反弹回落；
     关闭的检测器不创建，不多订阅、不多拉 K 线。"""
     detectors: list[MonitoredDetector] = []
-    # 瞬时异动与短时异动是同一套检测器按两组参数各跑一个：合约池、冷却、秒级数据互不影响。
-    for spike in (config.instant, config.spike):
+    # 瞬时异动、超短提醒与短时异动是同一套检测器按三组参数各跑一个：合约池、冷却、秒级数据互不影响。
+    for spike in spike_configs(config):
         if not spike.enabled:
             continue
         detector = build_detector(spike)

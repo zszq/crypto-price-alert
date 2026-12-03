@@ -20,6 +20,7 @@ from price_alert.assembly import (
     build_rest_client,
     build_trend_detector,
     build_windows,
+    spike_configs,
 )
 from price_alert.common.formatting import BEIJING_TIME, format_amount
 from price_alert.common.models import Candle
@@ -87,6 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("simulate", "使用合成行情验证各类提醒"),
         ("replay", "用历史成交回放某个合约的短时异动提醒，逐秒解释为什么提醒或没有提醒"),
         ("instant-replay", "用历史成交回放某个合约的瞬时异动提醒，逐秒解释为什么提醒或没有提醒"),
+        ("ultra-replay", "用历史成交回放某个合约的超短提醒，逐秒解释为什么提醒或没有提醒"),
         ("trend-replay", "用历史 1 分钟 K 线回放某个合约的趋势提醒，逐根解释判定结果"),
         ("launch-replay", "用历史 1 分钟 K 线回放某个合约的放量启动提醒，逐分钟解释判定结果"),
         ("dormant-replay", "用历史 1 分钟 K 线回放某个合约的冷门启动提醒，逐分钟解释判定结果"),
@@ -95,7 +97,7 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         command = commands.add_parser(name, help=help_text)
         command.add_argument("--config", default="config/default", help="配置文件，或目录（合并其中全部 .yaml）")
-    for name in ("replay", "instant-replay"):
+    for name in ("replay", "instant-replay", "ultra-replay"):
         _add_replay_arguments(
             commands.choices[name],
             f"默认开始后 {DEFAULT_REPLAY_MINUTES} 分钟",
@@ -132,18 +134,18 @@ def _add_replay_arguments(command: argparse.ArgumentParser, end_default: str, al
 
 
 def expected_simulated_alerts(config: AppConfig) -> int:
-    windows = sum(len(build_windows(spike)) for spike in (config.instant, config.spike) if spike.enabled)
+    windows = sum(len(build_windows(spike)) for spike in spike_configs(config) if spike.enabled)
     trend_periods = len(config.trend.rules()) if config.trend.enabled else 0
     singles = len(config.dormant.rules()) + int(config.reversal.enabled)
     return windows + trend_periods + len(config.launch.sides()) + singles
 
 
 async def simulate(config: AppConfig) -> int:
-    """为瞬时、短时异动每个启用的观察窗口和每个趋势周期、放量方向、冷门启动参数组、反弹回落各跑一遍合成行情，
+    """为瞬时异动、超短提醒、短时异动每个启用的观察窗口和每个趋势周期、放量方向、冷门启动参数组、反弹回落各跑一遍合成行情，
     返回提醒总数；正常时等于 expected_simulated_alerts。"""
     notifier = ConsoleNotifier(beep=False, colors=config.alerts.console_colors)
     alert_count = 0
-    for spike in (config.instant, config.spike):
+    for spike in spike_configs(config):
         if not spike.enabled:
             continue
         for alert in simulate_spike(spike):
@@ -180,7 +182,8 @@ async def preview_sounds() -> None:
 
 
 def replay(config: AppConfig, args: argparse.Namespace, spike: AtrSpikeConfig) -> None:
-    """replay 回放短时异动（spike 段），instant-replay 回放瞬时异动（instant 段）；两者判定代码相同、参数不同。"""
+    """replay 回放短时异动（spike 段），instant-replay 回放瞬时异动（instant 段），
+    ultra-replay 回放超短提醒（ultra 段）；三者判定代码相同、参数不同。"""
     plan = _plan_or_exit(
         args,
         timedelta(minutes=DEFAULT_REPLAY_MINUTES),
@@ -322,7 +325,7 @@ def main() -> None:
     if args.command == "check-config":
         ranges = "，".join(f"{entry.name} {entry.volume.describe()}" for entry in build_detectors(config))
         print(f"配置有效：Gate.io USDT 永续，24h 计价成交额范围：{ranges}")
-        for spike in (config.instant, config.spike):
+        for spike in spike_configs(config):
             detector = build_detector(spike)
             name = SPIKE_NAMES[detector.kind]
             if not spike.enabled:
@@ -373,8 +376,9 @@ def main() -> None:
         produced = asyncio.run(simulate(config))
         if produced != expected:
             raise SystemExit(
-                f"模拟应产生 {expected} 条提醒（瞬时、短时异动每个窗口，每个趋势周期、每个放量方向、冷门启动、"
-                f"反弹回落各一条），实际 {produced} 条，请检查 instant、spike、trend、launch、dormant 与 reversal 配置"
+                f"模拟应产生 {expected} 条提醒（瞬时异动、超短提醒、短时异动每个窗口，"
+                f"每个趋势周期、每个放量方向、冷门启动、反弹回落各一条），实际 {produced} 条，"
+                "请检查 instant、ultra、spike、trend、launch、dormant 与 reversal 配置"
             )
         return
     if args.command == "replay":
@@ -382,6 +386,9 @@ def main() -> None:
         return
     if args.command == "instant-replay":
         replay(config, args, config.instant)
+        return
+    if args.command == "ultra-replay":
+        replay(config, args, config.ultra)
         return
     if args.command == "trend-replay":
         trend_replay(config, args)

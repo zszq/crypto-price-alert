@@ -1,4 +1,4 @@
-"""瞬时异动、短时异动的历史成交回放（cli instant-replay / replay）。
+"""瞬时异动、超短提醒、短时异动的历史成交回放（cli instant-replay / ultra-replay / replay）。
 
 用与实时监控完全相同的检测器逐秒重放一段行情，解释它为什么提醒或没有提醒。
 
@@ -41,6 +41,7 @@ _NOTABLE_OUTCOMES = frozenset(
         Outcome.PRIOR_TREND,
         Outcome.NO_TRADE_BURST,
         Outcome.COOLDOWN,
+        Outcome.AFTER_SHORT,
         Outcome.ALERT,
     }
 )

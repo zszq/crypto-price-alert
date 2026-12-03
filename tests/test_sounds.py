@@ -77,6 +77,9 @@ def test_each_alert_kind_maps_to_its_own_sound():
     # 短时异动不分窗口，一个音。
     assert sounds.sound_for(replace(PRICE_ALERT, kind="spike")) == "spike"
     assert sounds.sound_for(replace(PRICE_ALERT, kind="spike", window="long", lookback_seconds=180)) == "spike"
+    # 超短提醒有自己的音，也不分窗口。
+    assert sounds.sound_for(replace(PRICE_ALERT, kind="ultra", lookback_seconds=60)) == "ultra"
+    assert sounds.sound_for(replace(PRICE_ALERT, kind="ultra", window="long", lookback_seconds=180)) == "ultra"
     assert sounds.sound_for(STREAK_ALERT) == "streak"
     assert sounds.sound_for(TREND_ALERT) == "trend"
     assert sounds.sound_for(replace(TREND_ALERT, continuing=True)) == "trend_continuing"
@@ -91,6 +94,8 @@ def test_priority_order_is_launch_streak_trend_then_second_level():
     assert priority["launch"] > priority["dormant"] > priority["streak"] > priority["trend"]
     # 短时异动比瞬时异动重要（每天几十条、提醒后更常延续），仍让位于趋势。
     assert priority["trend"] > priority["spike"] > priority["short"]
+    # 超短提醒与短时异动同级：都比瞬时异动少、更重要，互不打断。
+    assert priority["ultra"] == priority["spike"]
     # 反弹回落每天只有几条，比连续提醒重要，与冷门启动同级、低于放量启动。
     assert priority["dormant"] == priority["reversal"] > priority["streak"]
     assert priority["trend"] == priority["trend_continuing"]
@@ -136,10 +141,11 @@ def test_launch_sound_is_the_loudest():
 def test_frequent_second_level_sounds_are_quieter_than_the_rest():
     # 瞬时异动最常响：音量低于趋势与放量，短时异动稍响，连续提醒再响一点。
     specs = sounds.SOUND_SPECS
-    for name in ("short", "long", "spike", "streak"):
+    for name in ("short", "long", "spike", "ultra", "streak"):
         assert specs[name].peak_level < specs["trend"].peak_level == specs["trend_continuing"].peak_level
     assert specs["short"].peak_level == specs["long"].peak_level
     assert specs["long"].peak_level < specs["spike"].peak_level < specs["streak"].peak_level
+    assert specs["ultra"].peak_level == specs["spike"].peak_level
 
 
 def test_trend_bell_has_no_harsh_high_partials():
@@ -164,12 +170,20 @@ def test_families_share_timbre_so_each_kind_is_recognizable():
     timbres = {
         specs["short"].timbre,
         specs["spike"].timbre,
+        specs["ultra"].timbre,
         specs["trend"].timbre,
         specs["launch"].timbre,
         specs["dormant"].timbre,
         specs["reversal"].timbre,
     }
-    assert len(timbres) == 6
+    assert len(timbres) == 7
+    # 超短提醒是唯一两个音同时响的（和音），其余都是单音或依次敲几个音。
+    assert {strike.start_seconds for strike in specs["ultra"].strikes} == {0.0}
+    assert len(specs["ultra"].strikes) == 2
+    for name, spec in specs.items():
+        if name != "ultra":
+            starts = [strike.start_seconds for strike in spec.strikes]
+            assert len(set(starts)) == len(starts), name
     # 「敲两下」在两类里都表示连续/延续。
     assert len(specs["streak"].strikes) == len(specs["trend_continuing"].strikes) == 2
     assert len(specs["short"].strikes) == len(specs["spike"].strikes) == len(specs["trend"].strikes) == 1

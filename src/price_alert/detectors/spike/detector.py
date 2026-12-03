@@ -25,6 +25,7 @@ from price_alert.detectors.spike.windows import (
 
 # 基准桶允许比目标时刻早的秒数：成交稀疏时恰好落在目标秒上的桶未必存在，差一两秒不影响位移的含义。
 BASELINE_TOLERANCE_SECONDS = 2
+Direction = Literal["surge", "drop"]
 
 class _SecondHistory:
     """每个有成交的秒：时间（Unix 秒）、最后成交价、到这一秒为止的累计成交笔数，按时间递增。
@@ -205,6 +206,12 @@ class AtrSpikeDetector:
         self._states: dict[str, _SymbolState] = {}
         # 按（合约, 窗口）记录上次提醒：短窗口频繁提醒不能把长窗口的冷却一直续上。
         self._last_alert: dict[tuple[str, WindowName], datetime] = {}
+        # 有窗口设了 after_short_step_percent 时，按（合约, 方向）记短窗口上次提醒的时间与价格；
+        # 分方向记：急涨刚报过又急跌，急跌那条不能把更早的急涨记录挤掉。与冷却记录一样不随合约移出清除。
+        self._track_short = any(window.after_short_step_percent is not None for window in self.windows)
+        self._last_short: dict[tuple[str, Direction], tuple[datetime, float]] = {}
+        # 放行的长窗口提醒写明「比几分钟窗口的提醒再走远」，要知道短窗口长度。
+        self._short_lookback = next((w.lookback_seconds for w in self.windows if w.name == "short"), None)
         # 只串联短窗口提醒：长窗口冷却等于窗口长度，本身就在描述持续行情，不需要再串。
         self.kind = kind
         self.streak_rule = streak
@@ -562,12 +569,22 @@ class AtrSpikeDetector:
             window = self.windows[index]
             key = (symbol, window.name)
             previous_alert = self._last_alert.get(key)
+            after_short = None
             if previous_alert is not None and timestamp - previous_alert < self._cooldowns[index]:
                 evaluations[index] = replace(evaluation, outcome=Outcome.COOLDOWN)
+            elif (after_short := self._after_short(symbol, window, self._cooldowns[index], evaluation, timestamp)) and (
+                not after_short[1]
+            ):
+                # 与冷却拦下相同：只拦这一秒、不开始本窗口自己的冷却，价格再走远时下一秒就能报。
+                evaluations[index] = replace(evaluation, outcome=Outcome.AFTER_SHORT)
             else:
-                alert = self._build_alert(symbol, state, window, evaluation, timestamp)
+                alert = self._build_alert(
+                    symbol, state, window, evaluation, timestamp, None if after_short is None else after_short[0]
+                )
                 alerts.append(alert)
                 self._last_alert[key] = timestamp
+                if self._track_short and window.name == "short":
+                    self._last_short[(symbol, alert.direction)] = (timestamp, alert.price)
                 if self._streaks is not None and window.name == "short":
                     # 紧跟在触发它的那条短窗口提醒之后，读者先看到这一波，再看到“已经连续几波”。
                     streak_alert = self._streaks.observe(alert)
@@ -579,6 +596,26 @@ class AtrSpikeDetector:
             for evaluation in evaluations:
                 self._observer(evaluation)
         return alerts
+
+    def _after_short(
+        self,
+        symbol: str,
+        window: SpikeWindow,
+        block: timedelta,
+        evaluation: WindowEvaluation,
+        timestamp: datetime,
+    ) -> tuple[float, bool] | None:
+        """短窗口在 block 时长内（含同一秒，短窗口先判）同方向报过时，返回这一秒价格相对那条提醒的涨跌幅（%，带符号）
+        与是否已顺方向再走远够步长；窗口没设步长或没有这样的提醒时为 None。"""
+        step = window.after_short_step_percent
+        if step is None or evaluation.change_percent is None:
+            return None
+        direction: Direction = "surge" if evaluation.change_percent > 0 else "drop"
+        previous = self._last_short.get((symbol, direction))
+        if previous is None or timestamp - previous[0] >= block:
+            return None
+        change = (evaluation.price - previous[1]) / previous[1] * 100.0
+        return change, (change if direction == "surge" else -change) >= step
 
     def _evaluate_window(
         self,
@@ -755,6 +792,7 @@ class AtrSpikeDetector:
         window: SpikeWindow,
         evaluation: WindowEvaluation,
         timestamp: datetime,
+        after_short_change: float | None = None,
     ) -> PriceAlert:
         # 走到 ALERT 的判定一定带齐了全部指标，这里只做类型收窄。
         assert evaluation.baseline_price is not None and evaluation.change_percent is not None
@@ -780,4 +818,6 @@ class AtrSpikeDetector:
             prior_change_percent=evaluation.prior_change_percent if window.min_prior_move_percent is not None else None,
             prior_seconds=window.prior_seconds if window.min_prior_move_percent is not None else None,
             trade_burst_ratio=evaluation.trade_burst_ratio if window.min_trade_burst_ratio is not None else None,
+            after_short_change_percent=after_short_change,
+            after_short_seconds=self._short_lookback if after_short_change is not None else None,
         )

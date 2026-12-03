@@ -148,6 +148,61 @@ def test_instant_alt_yaml_runs_only_instant_on_its_own_file(monkeypatch):
     )
 
 
+ULTRA_SHORT = (60, 1.0, 4.0, 2, 30, 60, 1.6)
+ULTRA_LONG = (180, 1.8, 2.0, 1, 30, 180, 2.0)
+
+
+def _ultra_windows(config: AppConfig) -> tuple[tuple, tuple]:
+    def fields(window) -> tuple:
+        return (
+            window.lookback_seconds,
+            window.trigger_atr_multiple,
+            window.min_change_percent,
+            window.confirmation_seconds,
+            window.min_window_trades,
+            window.cooldown_seconds,
+            window.min_atr_percent,
+        )
+
+    return fields(config.ultra.short_window), fields(config.ultra.long_window)
+
+
+def test_ultra_defaults_are_research_choice_and_off():
+    # 代码默认关闭：只开放量等单文件配置没写 ultra 段时，不能多跑一个检测器。
+    config = AppConfig()
+
+    assert not config.ultra.enabled
+    assert config.ultra.min_volume_24h_quote == 5_000_000
+    # 1 分钟窗口来自研究第十一轮、3 分钟窗口来自第十轮；长窗口冷却不填写时跟随窗口长度。
+    assert _ultra_windows(config) == (ULTRA_SHORT, ULTRA_LONG)
+    assert config.ultra.long_window.enabled
+    # 只写长窗口的部分键时，其余取超短提醒自己的默认值，不沿用瞬时异动的长窗口默认值。
+    partial = AppConfig.model_validate({"ultra": {"long_window": {"min_window_trades": 50}}})
+    assert (partial.ultra.long_window.trigger_atr_multiple, partial.ultra.long_window.min_atr_percent) == (1.8, 2.0)
+    names = [entry.name for entry in build_detectors(AppConfig.model_validate({"ultra": {"enabled": True}}))]
+    assert names[:3] == ["瞬时异动", "超短提醒", "短时异动"]
+
+
+def test_default_config_runs_ultra_alongside_instant(monkeypatch):
+    monkeypatch.delenv("PRICE_ALERT_WEBHOOK_URL", raising=False)
+
+    config = load_config(DEFAULT_CONFIG)
+
+    entries = {entry.name: entry for entry in build_detectors(config)}
+    assert "超短提醒" in entries and "瞬时异动" in entries
+    assert entries["超短提醒"].volume.minimum == 5_000_000
+    assert _ultra_windows(config) == (ULTRA_SHORT, ULTRA_LONG)
+    # 日常监控开着「1 分钟同向报过后 3 分钟窗口再走远 2% 才报」，并且确实传到了检测器的长窗口上（代码默认不拦）。
+    assert AppConfig().ultra.long_window.after_short_step_percent is None
+    assert config.ultra.long_window.after_short_step_percent == 2.0
+    long = entries["超短提醒"].detector.windows[1]
+    assert (long.name, long.after_short_step_percent) == ("long", 2.0)
+    # 单独的实例（放量、瞬时异动备选）没写 ultra 段，不会多出一个超短提醒。
+    config_dir = DEFAULT_CONFIG.parent
+    for name in ("launch-trade.yaml", "launch-f1.yaml", "instant-alt.yaml"):
+        assert "超短提醒" not in [entry.name for entry in build_detectors(load_config(config_dir / name))]
+
+
 def test_spike_can_be_disabled_but_not_every_detector():
     names = ["瞬时异动", "短时异动", "放量上涨", "K 线趋势", "冷门启动", "反弹回落"]
     assert [entry.name for entry in build_detectors(AppConfig())] == names

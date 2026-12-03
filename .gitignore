@@ -18,6 +18,7 @@ dist/
 # 告警记录只保存在本机，避免行情事件与 Webhook 信息进入版本库。
 data/alerts/**
 !data/alerts/.gitkeep
-data/price-alert.lock
+# 进程锁：日常监控用 price-alert.lock，其他配置各用 price-alert-<文件名>.lock（cli.lock_path）。
+data/price-alert*.lock
 # 回测用的历史行情、缓存、结果与虚拟环境（约 210GB，逐笔成交研究占大头），只保存在本机；数据工具在 research/launch_trade/、research/move_params/ 与 research/move_accuracy/。
 data/backtest/

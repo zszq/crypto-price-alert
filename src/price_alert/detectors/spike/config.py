@@ -1,5 +1,5 @@
-"""瞬时异动（instant 段）与短时异动（spike 段）的配置：合约池门槛、共用的 K 线/ATR 参数、短/长观察窗口，
-瞬时异动另有连续提醒。两者结构相同，只在代码默认值上不同。
+"""瞬时异动（instant 段）、超短提醒（ultra 段）与短时异动（spike 段）的配置：合约池门槛、共用的 K 线/ATR 参数、
+短/长观察窗口，瞬时异动另有连续提醒。三者结构相同，只在代码默认值上不同。
 """
 
 from __future__ import annotations
@@ -93,6 +93,19 @@ class SpikeLongWindowConfig(LongWindowConfig):
     min_trade_burst_ratio: float | None = Field(default=4.0, gt=0, lt=MAX_BURST_RATIO)
 
 
+class UltraShortWindowConfig(ShortWindowConfig):
+    """超短提醒的 1 分钟窗口：1 分钟内走出 4% 以上、且合约平时就波动大的急动（研究第十一轮）。"""
+
+    lookback_seconds: int = Field(default=60, ge=5, le=3600)
+    trigger_atr_multiple: float = Field(default=1.0, gt=0, le=20)
+    min_change_percent: float = Field(default=4.0, gt=0, le=100)
+    confirmation_seconds: int = Field(default=2, ge=1, le=10)
+    min_window_trades: int = Field(default=30, ge=1)
+    # 等于窗口：冷却一旦短于窗口，同一段行情会在窗口滑过期间被反复报出。
+    cooldown_seconds: int = Field(default=60, ge=0, le=86400)
+    min_atr_percent: float | None = Field(default=1.6, gt=0, le=100)
+
+
 class StreakConfig(BaseModel):
     """瞬时异动短窗口同方向提醒连成串时追加的连续提醒。"""
 
@@ -150,3 +163,31 @@ class SpikeConfig(AtrSpikeConfig):
 
     short_window: SpikeShortWindowConfig = Field(default_factory=SpikeShortWindowConfig)
     long_window: SpikeLongWindowConfig = Field(default_factory=SpikeLongWindowConfig)
+
+
+class UltraLongWindowConfig(LongWindowConfig):
+    """超短提醒的 3 分钟窗口：瞬时异动原来的长窗口，只报平时就波动大的合约（研究第十轮）。冷却不填写时等于窗口长度。"""
+
+    trigger_atr_multiple: float = Field(default=1.8, gt=0, le=20)
+    # ATR 占比 ≥ 2% 且位移 ≥ 1.8 ATR 时涨跌幅已至少约 3.6%，这一项在默认组合里实际不起作用，按选参结果保留。
+    min_change_percent: float = Field(default=2.0, gt=0, le=100)
+    confirmation_seconds: int = Field(default=1, ge=1, le=10)
+    min_atr_percent: float | None = Field(default=2.0, gt=0, le=100)
+    # 1 分钟窗口同方向报过后、本窗口冷却时长内，价格须比那条提醒顺方向再走远这么多（%）才报；null 不拦（研究第十三轮）。
+    # 代码默认不拦：用户要先看实际效果，日常监控在 config/default/ultra.yaml 开启。只有超短提醒有这一项。
+    after_short_step_percent: float | None = Field(default=None, gt=0, le=100)
+
+
+class UltraConfig(AtrSpikeConfig):
+    """超短提醒（ultra 段）：瞬时异动 10 / 30 秒窗口之外，补抓 1 ~ 3 分钟里走出来的大幅单边行情。
+
+    瞬时异动只有两个窗口位置，第八轮起给了 10 秒与 30 秒，原来的 3 分钟窗口改由这里的长窗口跑（研究第十轮），
+    短窗口是 1 分钟（第十一轮）：同一段行情常比 3 分钟窗口早约 1 分钟报出。合约池、冷却各自独立，不带连续提醒。
+    """
+
+    # 代码默认关闭：只开放量、只开瞬时异动备选等单文件实例没写 ultra 段时不会多跑一个检测器；
+    # 日常监控在 config/default/ultra.yaml 开启。
+    enabled: bool = False
+    min_volume_24h_quote: float = Field(default=5_000_000, gt=0)
+    short_window: UltraShortWindowConfig = Field(default_factory=UltraShortWindowConfig)
+    long_window: UltraLongWindowConfig = Field(default_factory=UltraLongWindowConfig)
