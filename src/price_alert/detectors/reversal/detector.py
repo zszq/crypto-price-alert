@@ -244,8 +244,8 @@ class ReversalDetector(AtrSpikeDetector):
         if limit is not None and (extreme is None or extreme > limit):
             report(ReversalOutcome.EXTREME)
             return []
-        # 以下与基类相同：冷却按窗口记，提醒或冷却拦下后清零确认。
-        key = (symbol, window.name)
+        # 以下与基类相同：冷却按窗口记（键的写法也用基类的），提醒或冷却拦下后清零确认。
+        key = self._cooldown_key(symbol, window, evaluation)
         previous = self._last_alert.get(key)
         candidate.reset()
         if previous is not None and timestamp - previous < self._cooldowns[0]:

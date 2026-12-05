@@ -1,10 +1,11 @@
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 import yaml
 from pydantic import ValidationError
 
-from price_alert.assembly import build_detectors
+from price_alert.assembly import build_detectors, build_windows
 from price_alert.config import AppConfig, load_config
 
 
@@ -121,15 +122,15 @@ def test_launch_f1_yaml_runs_both_launch_directions_on_its_own_file(monkeypatch)
 
 
 def test_default_instant_is_single_30s_window_with_per_direction_cooldown(monkeypatch):
-    # 研究第十四、十六轮：日常监控只留 30 秒窗口，冷却 180 秒、急涨急跌分开算，
-    # 并且确实传到了检测器上（代码默认不分方向）。
+    # 研究第十四、十六轮：日常监控的瞬时异动只留 30 秒窗口，冷却 180 秒、急涨急跌分开算，
+    # 并且确实传到了检测器上（代码默认不分方向）；检测器里另外两个窗口是超短提醒的。
     monkeypatch.delenv("PRICE_ALERT_WEBHOOK_URL", raising=False)
 
     config = load_config(DEFAULT_CONFIG)
 
     assert not AppConfig().instant.short_window.cooldown_per_direction
     (entry,) = [entry for entry in build_detectors(config) if entry.name == "瞬时异动"]
-    (window,) = entry.detector.windows
+    (window,) = [window for window in entry.detector.windows if window.kind == "instant"]
     assert (
         window.lookback_seconds,
         window.min_change_percent,
@@ -158,43 +159,70 @@ def _ultra_windows(config: AppConfig) -> tuple[tuple, tuple]:
             window.min_atr_percent,
         )
 
-    return fields(config.ultra.short_window), fields(config.ultra.long_window)
+    return fields(config.instant.ultra.short_window), fields(config.instant.ultra.long_window)
 
 
 def test_ultra_defaults_are_research_choice_and_off():
-    # 代码默认关闭：只开放量等单文件配置没写 ultra 段时，不能多跑一个检测器。
+    # 代码默认关闭：只开放量等单文件配置开着瞬时异动时，不能多出超短提醒的窗口；也不共用冷却。
     config = AppConfig()
 
-    assert not config.ultra.enabled
-    assert config.ultra.min_volume_24h_quote == 5_000_000
+    assert not config.instant.ultra.enabled
+    assert config.instant.shared_cooldown_seconds is None
+    assert [window.kind for window in build_windows(config.instant)] == ["instant", "instant"]
     # 1 分钟窗口来自研究第十一轮、3 分钟窗口来自第十轮；长窗口冷却不填写时跟随窗口长度。
     assert _ultra_windows(config) == (ULTRA_SHORT, ULTRA_LONG)
-    assert config.ultra.long_window.enabled
+    assert config.instant.ultra.long_window.enabled
     # 只写长窗口的部分键时，其余取超短提醒自己的默认值，不沿用瞬时异动的长窗口默认值。
-    partial = AppConfig.model_validate({"ultra": {"long_window": {"min_window_trades": 50}}})
-    assert (partial.ultra.long_window.trigger_atr_multiple, partial.ultra.long_window.min_atr_percent) == (1.8, 2.0)
-    names = [entry.name for entry in build_detectors(AppConfig.model_validate({"ultra": {"enabled": True}}))]
-    assert names[:3] == ["瞬时异动", "超短提醒", "短时异动"]
+    partial = AppConfig.model_validate({"instant": {"ultra": {"long_window": {"min_window_trades": 50}}}})
+    ultra_long = partial.instant.ultra.long_window
+    assert (ultra_long.trigger_atr_multiple, ultra_long.min_atr_percent) == (1.8, 2.0)
+    # 开启后超短提醒的窗口排在瞬时异动的窗口之后，同一个检测器，不再单独建一个。
+    enabled = AppConfig.model_validate({"instant": {"ultra": {"enabled": True}}})
+    names = [entry.name for entry in build_detectors(enabled)]
+    assert names[:2] == ["瞬时异动", "短时异动"] and "超短提醒" not in names
+    assert [window.key for window in build_windows(enabled.instant)] == [
+        ("instant", "short"), ("instant", "long"), ("ultra", "short"), ("ultra", "long")
+    ]
 
 
-def test_default_config_runs_ultra_alongside_instant(monkeypatch):
+def test_ultra_windows_must_be_ordered_and_old_section_is_rejected():
+    with pytest.raises(ValidationError, match="long_window.lookback_seconds"):
+        AppConfig.model_validate({"instant": {"ultra": {"long_window": {"lookback_seconds": 60}}}})
+    # 关掉长窗口时不比长短。
+    AppConfig.model_validate({"instant": {"ultra": {"long_window": {"enabled": False, "lookback_seconds": 60}}}})
+    # 超短提醒已并进 instant 段，原来的顶层 ultra 段与写在 ultra 下的合约池、ATR 参数都会被拒绝，不会悄悄失效。
+    with pytest.raises(ValidationError, match="ultra"):
+        AppConfig.model_validate({"ultra": {"enabled": True}})
+    with pytest.raises(ValidationError, match="min_volume_24h_quote"):
+        AppConfig.model_validate({"instant": {"ultra": {"min_volume_24h_quote": 5_000_000}}})
+    with pytest.raises(ValidationError, match="shared_cooldown_seconds"):
+        AppConfig.model_validate({"instant": {"shared_cooldown_seconds": 0}})
+
+
+def test_default_config_runs_ultra_inside_instant_with_shared_cooldown(monkeypatch):
     monkeypatch.delenv("PRICE_ALERT_WEBHOOK_URL", raising=False)
 
     config = load_config(DEFAULT_CONFIG)
 
     entries = {entry.name: entry for entry in build_detectors(config)}
-    assert "超短提醒" in entries and "瞬时异动" in entries
-    assert entries["超短提醒"].volume.minimum == 5_000_000
+    assert "超短提醒" not in entries
+    detector = entries["瞬时异动"].detector
+    # 研究报告第二十五节：瞬时 30 秒窗口在前，超短 1 分钟、3 分钟窗口在后，全部冷却按方向分开，另有 180 秒共用冷却。
+    assert [window.key for window in detector.windows] == [("instant", "short"), ("ultra", "short"), ("ultra", "long")]
+    assert all(window.cooldown_per_direction for window in detector.windows)
+    assert detector._shared_cooldown == timedelta(seconds=180)
+    assert entries["瞬时异动"].volume.minimum == 5_000_000
     assert _ultra_windows(config) == (ULTRA_SHORT, ULTRA_LONG)
+    # 连续提醒的间隔跟着两个冷却中较长的走。
+    assert detector.streak_rule is not None and detector.streak_rule.max_gap_seconds == 180 + 30
     # 日常监控开着「1 分钟同向报过后 3 分钟窗口再走远 2% 才报」，并且确实传到了检测器的长窗口上（代码默认不拦）。
-    assert AppConfig().ultra.long_window.after_short_step_percent is None
-    assert config.ultra.long_window.after_short_step_percent == 2.0
-    long = entries["超短提醒"].detector.windows[1]
-    assert (long.name, long.after_short_step_percent) == ("long", 2.0)
-    # 单独的放量实例没写 ultra 段，不会多出一个超短提醒。
+    assert AppConfig().instant.ultra.long_window.after_short_step_percent is None
+    assert config.instant.ultra.long_window.after_short_step_percent == 2.0
+    assert detector.windows[2].after_short_step_percent == 2.0
+    # 单独的放量实例关了瞬时异动，也就不会多出超短提醒的窗口。
     config_dir = DEFAULT_CONFIG.parent
     for name in ("launch-trade.yaml", "launch-f1.yaml"):
-        assert "超短提醒" not in [entry.name for entry in build_detectors(load_config(config_dir / name))]
+        assert "瞬时异动" not in [entry.name for entry in build_detectors(load_config(config_dir / name))]
 
 
 def test_spike_can_be_disabled_but_not_every_detector():

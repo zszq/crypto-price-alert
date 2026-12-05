@@ -14,7 +14,7 @@
 # 启动、新入池或断线重连后要先用 REST 补上之前 1 小时的成交（一般一两分钟）才会提醒。
 # 提醒标签是 [短时急涨]/[短时急跌]，不追加连续提醒（数量少，很少连发）。
 spike:
-  # 是否启用。关闭后不创建该检测器、不订阅它的合约池；instant、ultra、spike、trend、launch、dormant、reversal 至少要启用一个。
+  # 是否启用。关闭后不创建该检测器、不订阅它的合约池；instant、spike、trend、launch、dormant、reversal 至少要启用一个。
   # 默认：true
   enabled: true
   # 合约池准入门槛：24 小时 USDT 计价成交额须严格大于该值（其他提醒的合约池各自设置）。调低纳入更多小币，假信号也多。

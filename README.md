@@ -51,25 +51,43 @@ ATR 异动强度 = |当前完整秒 VWAP - N 秒前完整秒 VWAP| / Wilder ATR
 - 每串只报一次，之后同一串里的短窗口提醒照常发出，不再追加；
 - 每条短窗口提醒只看自己的 30 秒，提醒之间的冷却期里价格可能急跌又拉回而没触发反向提醒，所以第 3 条时还要核对整段累计涨跌与提醒方向一致才报；不一致就先不报、计数照常累加，等之后某条提醒让整段方向一致时再报（条数如实写成第 N 次）；
 - 计数不随合约移出合约池清除，靠间隔上限自然失效；`instant-replay` 回放会一并列出连续提醒；
-- 间隔上限跟随 `short_window.cooldown_seconds` 计算，调冷却时不用同步改连续提醒；设置 `instant.streak.enabled: false` 关闭；`check-config` 与 `instant-replay` 会列出实际的间隔上限。
+- 间隔上限跟随 `short_window.cooldown_seconds` 计算（设了更长的 `instant.shared_cooldown_seconds` 时跟随它），调冷却时不用同步改连续提醒；设置 `instant.streak.enabled: false` 关闭；`check-config` 与 `instant-replay` 会列出实际的间隔上限；
+- 超短提醒的窗口虽然在同一个检测器里，但不参与也不打断连续提醒。
 
 默认值来自 2026-09-23 至 10-10 的实际提醒日志（822 条短窗口提醒，当时 YAML 为冷却 30 秒、连续确认 2 秒）：同向相邻提醒的间隔集中在 30~45 秒（冷却 30 秒加确认），45~60 秒仍多是同一段行情。按「间隔 ≤ 60 秒、反向打断」串联，连发 2 条的有 72 串，不少只是一次急动的余波；连发 3 条及以上的 12 串（约每天 0.7 次），从第 1 条的起点算累计涨跌 3.4%~14.3%，全部是持续单边行情；连发 4~5 条的只有 2 串，作门槛几乎碰不到。
 
 ### 超短提醒：1 ~ 3 分钟里走出来的大幅单边行情
 
-日常配置里瞬时异动只留一个 30 秒窗口（研究第九、十四轮），上面说的 3 分钟长窗口没有开，1 ~ 3 分钟里走出来的单边行情就不再提醒。超短提醒把它单独做成一个检测器补回来：判定代码与瞬时异动相同（两个窗口各自判定、各自冷却，规则同上文「长窗口」；日常配置另让 3 分钟窗口避开 1 分钟窗口刚同方向报过的行情，见下），合约池、冷却、秒级数据与瞬时异动各自独立，不带连续提醒。配置段是 `ultra`（`config/default/ultra.yaml`），提醒标签为 `[超短急涨]` / `[超短急跌]`，JSONL/Webhook 里 `kind` 为 `ultra`、`window` 为 `short` / `long`，提示音是专属的颤音琴和音（两个窗口同一个音，见「提示音」）；回放用 `ultra-replay`。
+日常配置里瞬时异动只留一个 30 秒窗口（研究第九、十四轮），上面说的 3 分钟长窗口没有开，1 ~ 3 分钟里走出来的单边行情就不再提醒。超短提醒用 1 分钟、3 分钟两个窗口把它补回来。这两个窗口与瞬时异动的窗口跑在**同一个检测器**里：配置是 `instant` 段的子段 `instant.ultra`（`config/default/instant.yaml`），合约池、K 线与 ATR 参数都用 `instant` 段的，秒级数据只存一份；各窗口仍各自判定、各自冷却（规则同上文「长窗口」），不带连续提醒，还可以与瞬时异动的窗口共用冷却（见下文「共用冷却」）。提醒标签为 `[超短急涨]` / `[超短急跌]`，JSONL/Webhook 里 `kind` 为 `ultra`、`window` 为 `short` / `long`，提示音是专属的颤音琴和音（两个窗口同一个音，见「提示音」）；回放用 `instant-replay`（与瞬时异动的窗口一起回放，输出里按「瞬时异动·短窗口」「超短提醒·短窗口」区分）。
 
-- 代码默认值即研究选出的两组，合约池 > 5M，两个窗口都只报平时就波动大的合约：
+- 代码默认值即研究选出的两组，两个窗口都只报平时就波动大的合约：
   - 短窗口 1 分钟（第十一轮）：涨跌 ≥ 4% 且 ≥ 1 ATR、窗口成交 ≥ 30 笔、连续 2 秒、冷却 60 秒、ATR ≥ 价格的 1.6%；
   - 长窗口 3 分钟（第十轮）：涨跌 ≥ 2% 且 ≥ 1.8 ATR、窗口成交 ≥ 30 笔、连续 1 秒、冷却 180 秒、ATR ≥ 价格的 2%；ATR 占比 ≥ 2% 时 1.8 ATR 本身就意味着涨跌至少约 3.6%，所以 2% 这一项实际不起作用；
-- 可选 `ultra.long_window.after_short_step_percent`（代码默认 null 不拦，`config/default/ultra.yaml` 设为 2）：1 分钟窗口同方向报过后的 180 秒（长窗口冷却）内，3 分钟窗口要等价格比那条 1 分钟提醒再走远 2% 才报，反方向不拦。研究第十三轮（[move_accuracy.md](research/move_accuracy/move_accuracy.md) 第二十一节）：3 分钟窗口少报约 20%、两个窗口合计少 8% ~ 10%，剩下的提醒质量不变，走远 2% 放行的那部分报后大波动的比例最高；回放里被拦的秒记为「短窗口刚同向报过，价格还没再走远」。因再走远放行的 3 分钟提醒标签加「·持续」（`[超短急涨·持续]` / `[超短急跌·持续]`），末尾写明比 1 分钟那条提醒又走了多少（JSONL/Webhook 里是 `after_short_change_percent`（带符号）与 `after_short_seconds`，其他提醒为 null），例如：
+- 可选 `instant.ultra.long_window.after_short_step_percent`（代码默认 null 不拦，`config/default/instant.yaml` 设为 2）：1 分钟窗口同方向报过后的 180 秒（长窗口冷却）内，3 分钟窗口要等价格比那条 1 分钟提醒再走远 2% 才报，反方向不拦。研究第十三轮（[move_accuracy.md](research/move_accuracy/move_accuracy.md) 第二十一节）：3 分钟窗口少报约 20%、两个窗口合计少 8% ~ 10%，剩下的提醒质量不变，走远 2% 放行的那部分报后大波动的比例最高；回放里被拦的秒记为「短窗口刚同向报过，价格还没再走远」。因再走远放行的 3 分钟提醒标签加「·持续」（`[超短急涨·持续]` / `[超短急跌·持续]`），末尾写明比 1 分钟那条提醒又走了多少（JSONL/Webhook 里是 `after_short_change_percent`（带符号）与 `after_short_seconds`，其他提醒为 null），例如：
 
   ```text
   [超短急涨·持续] 2026-10-08 16:38:30 | XXX_USDT | 3分钟内价格上涨 7.92% | 100 → 107.92 | 异动强度 2.66 ATR | 比1分钟提醒再涨 2.35%
   ```
 
-- 代码默认**关闭**（`ultra.enabled` 默认 false），只开放量这类单文件配置没写这一段时不会多跑一个检测器；`config/default/ultra.yaml` 开启；
+  这一项只看超短提醒自己的 1 分钟窗口，瞬时异动的短窗口报过不算；开了 180 秒的共用冷却时，这段时间内 3 分钟窗口本来就被共用冷却拦下，这一项实际不起作用；
+- 代码默认**关闭**（`instant.ultra.enabled` 默认 false），只开放量这类单文件配置开着瞬时异动时也不会多出两个窗口；`config/default/instant.yaml` 开启；
+- 与瞬时异动的窗口在一个检测器里，无成交的空秒最多按最短窗口（日常配置是瞬时异动的 30 秒）补齐，而不是单独运行时的 60 秒；研究报告第二十五节对比过，两种补齐方式在约 2.6 万条提醒里只差 5 条；
 - 依据见 [research/move_accuracy/move_accuracy.md](research/move_accuracy/move_accuracy.md) 第十八、十九节：样本外（2022-04~09）两个窗口合计每天约 53 条，提醒后 30 分钟内任一方向 ≥ 5% 的约 90%；其中瞬时异动前 30 分钟内没报过的每天约 7 条，≥ 5% 的约 84%（瞬时异动第八轮方案 65.9%），其余是同一段行情再报一次。1 分钟窗口自己新增的很少（每天 1~5 条），主要让约一半的 3 分钟窗口提醒提前约 1 分钟报出。方向接近一半一半。
+
+#### 共用冷却：同一段行情只报一次
+
+瞬时异动和超短提醒常常在报同一段行情：超短提醒 86% 的提醒，前后 5 分钟内瞬时异动也报了同合约同方向的提醒。`instant.shared_cooldown_seconds`（代码默认 null 不共享，`config/default/instant.yaml` 设为 180）让检测器里所有窗口共用一个冷却：任何一个窗口报出后，同合约同方向这么多秒内所有窗口都不报（被拦下与窗口自己的冷却拦下一样，冷却过后重新确认）；急涨、急跌分开算，急涨的冷却不挡急跌。同一秒几个窗口都满足时只报排在前面的（瞬时异动的窗口在前）。
+
+研究报告（[move_accuracy.md](research/move_accuracy/move_accuracy.md) 第二十五节）用日常配置的三个窗口（瞬时 30 秒、超短 1 分钟、3 分钟，冷却都按方向分开）回测，三个数依次是 2022-04~09、留出的 18 个月、2026-10：
+
+| | 不共享 | 共用 120 秒 | 共用 180 秒 | 共用 300 秒 |
+|---|---|---|---|---|
+| 每天条数 | 85 / 37 / 275 | 60 / 27 / 184 | 50 / 22 / 150 | 41 / 19 / 127 |
+| 5 分钟走 5% 的行情，抓到比例 | 34.9% / 33.9% / 46.0% | 不变 | 不变 | 基本不变 |
+| 5 分钟走 10% 的行情，抓到比例 | 65.6% / 71.7% / 83.7% | 不变 | 不变 | 少 0.4 ~ 0.8 个百分点 |
+| 走 10% 的行情，第一条提醒中位数（秒） | 151 / 157 / 112 | 150 / 154 / 112 | 153 / 157 / 120 | 168 / 169 / 127 |
+
+减掉的都是同一段行情里的重复提醒（每段行情平均从约 3 条降到约 2 条），报后 30 分钟内有 5% 以上大波动的比例因此低 2 ~ 4 个百分点，每段行情的第一条不变。冷却内价格再顺方向走远 2% ~ 3% 照报的做法不可取：大行情里价格很快就能再走这么多，条数几乎不减少。
 
 ### 短时异动：逆势、成交涌入的急动
 
@@ -221,7 +239,7 @@ ATR 异动强度 = |当前完整秒 VWAP - N 秒前完整秒 VWAP| / Wilder ATR
 ```text
 Gate REST /futures/usdt/contracts + /tickers
         ↓ 仅虚拟币、交易中；按 24h quote volume 分别筛选
-动态交易对池：瞬时异动、短时异动 > 10M USDT（各自设置），超短提醒 > 5M USDT（代码默认关闭），趋势提醒 > 10M USDT（上限可选），放量上涨 / 下跌 > 1M USDT（各自设置），冷门启动 0~3M USDT，反弹回落 > 8M USDT，订阅并集
+动态交易对池：瞬时异动（超短提醒用同一个池）、短时异动 > 10M USDT（各自设置），趋势提醒 > 10M USDT（上限可选），放量上涨 / 下跌 > 1M USDT（各自设置），冷门启动 0~3M USDT，反弹回落 > 8M USDT，订阅并集
         ↓
 Gate REST candlesticks 预热 ATR、趋势、放量基准与冷门启动之前 24 小时（同周期合并为一次请求）
         ↓
@@ -235,7 +253,7 @@ Gate WebSocket futures.trades 实时成交
 控制台声音 + JSONL + 可选 Webhook
 ```
 
-瞬时异动、超短提醒、短时异动与反弹回落都走完整秒 VWAP + ATR 这一路，各自一个检测器；短时异动与反弹回落另记最近 1 小时的逐秒价格与累计成交笔数，判定前置走势与成交暴增。冷门启动与放量启动共用带成交额的 1 分钟 K 线这一路：之前 24 小时成交额 + 涨幅 + 窗口成交额 + 有成交的分钟数 + 涨前平稳 + 单分钟涨幅上限 + 实体占比，冷却期内再涨够步长才报下一波；可选的慢启动一组在同一份 K 线上按 60 分钟窗口另外判定、另外冷却。
+瞬时异动、短时异动与反弹回落都走完整秒 VWAP + ATR 这一路，各自一个检测器（超短提醒的窗口在瞬时异动的检测器里，可共用冷却）；短时异动与反弹回落另记最近 1 小时的逐秒价格与累计成交笔数，判定前置走势与成交暴增。冷门启动与放量启动共用带成交额的 1 分钟 K 线这一路：之前 24 小时成交额 + 涨幅 + 窗口成交额 + 有成交的分钟数 + 涨前平稳 + 单分钟涨幅上限 + 实体占比，冷却期内再涨够步长才报下一波；可选的慢启动一组在同一份 K 线上按 60 分钟窗口另外判定、另外冷却。
 
 项目通过 Gate 合约元数据的 `contract_type` 排除股票、指数、外汇、贵金属和商品等非币类合约，并且只监控 `status=trading` 且不在下架流程（`in_delisting`）中的品种。Gate 官方将 `volume_24h_usd` 标记为弃用，因此项目使用 `volume_24h_quote`。`is_internal=true` 的内部成交可能偏离正常盘口且不会进入 K 线，检测时会主动忽略。
 
@@ -293,13 +311,13 @@ Windows 可以双击 `start-monitor.bat`，或者运行：
 .\.venv\Scripts\python.exe -m price_alert.cli check-config
 ```
 
-使用合成数据验证瞬时异动、超短提醒、短时异动、趋势、放量启动、冷门启动与反弹回落提醒，不联网、不写告警文件：
+使用合成数据验证瞬时异动（含超短提醒）、短时异动、趋势、放量启动、冷门启动与反弹回落提醒，不联网、不写告警文件：
 
 ```powershell
 .\.venv\Scripts\python.exe -m price_alert.cli simulate
 ```
 
-模拟会为瞬时异动、超短提醒、短时异动每个启用的观察窗口（各自 `enabled: false` 时没有；短时异动开着附加条件，走「平稳 1 小时 → 下跌 → 成交涌入 → 急拉」的合成行情）、趋势周期、放量方向（上涨、下跌）、冷门启动的每个启用参数组（现行一组、慢启动一组）与反弹回落各跑一遍，正常时各产生一条提醒；数量不符时命令以非零退出码结束并给出提示。配置文件缺失或校验失败时，会列出出错的配置键路径。
+模拟会为瞬时异动（含超短提醒）、短时异动每个启用的观察窗口（各自 `enabled: false` 时没有，每个窗口单独跑、不受共用冷却影响；短时异动开着附加条件，走「平稳 1 小时 → 下跌 → 成交涌入 → 急拉」的合成行情）、趋势周期、放量方向（上涨、下跌）、冷门启动的每个启用参数组（现行一组、慢启动一组）与反弹回落各跑一遍，正常时各产生一条提醒；数量不符时命令以非零退出码结束并给出提示。配置文件缺失或校验失败时，会列出出错的配置键路径。
 
 依次试听各类提醒的提示音（见下文「提示音」，只支持 Windows 与 macOS）：
 
@@ -309,11 +327,10 @@ Windows 可以双击 `start-monitor.bat`，或者运行：
 
 ## 回放历史行情
 
-想知道某段时间为什么提醒或没有提醒，可以用 Gate 的历史成交把行情按当前配置逐秒重放一遍。瞬时异动用 `instant-replay`，超短提醒用 `ultra-replay`，短时异动用 `replay`，三者参数、输出格式相同：
+想知道某段时间为什么提醒或没有提醒，可以用 Gate 的历史成交把行情按当前配置逐秒重放一遍。瞬时异动（开了 `instant.ultra` 时连同超短提醒的窗口）用 `instant-replay`，短时异动用 `replay`，两者参数、输出格式相同：
 
 ```powershell
 .\.venv\Scripts\python.exe -m price_alert.cli instant-replay QNT --start "2026-09-29 09:25" --end "2026-09-29 09:36"
-.\.venv\Scripts\python.exe -m price_alert.cli ultra-replay QNT --start "2026-09-29 09:25" --end "2026-09-29 09:36"
 .\.venv\Scripts\python.exe -m price_alert.cli replay QNT --start "2026-09-29 09:25" --end "2026-09-29 09:36"
 ```
 
@@ -466,9 +483,9 @@ $env:PRICE_ALERT_WEBHOOK_URL = "https://example.com/your-webhook"
 
 ## 配置说明
 
-本文中的参数取值、例子和回放结果都按代码默认值（`spike/config.py`（瞬时、短时异动） / `trend/config.py` / `launch/config.py` / `dormant/config.py` / `reversal/config.py`）给出，与 `config/default/` 中调过的取值可能不同，实际运行以 YAML 为准。
+本文中的参数取值、例子和回放结果都按代码默认值（`spike/config.py`（瞬时异动含超短提醒、短时异动） / `trend/config.py` / `launch/config.py` / `dormant/config.py` / `reversal/config.py`）给出，与 `config/default/` 中调过的取值可能不同，实际运行以 YAML 为准。
 
-日常监控的配置是 `config/default/` 目录，`--config` 不传时就用它：程序读取目录下全部 `.yaml` 文件，按顶层键合并成一份配置，同一个顶层键出现在两个文件里会直接报错。`common.yaml` 放交易所连接 `gate` 与提醒分发 `alerts`，每种提醒单独一个文件：`instant.yaml`（瞬时异动）、`ultra.yaml`（超短提醒）、`spike.yaml`（短时异动）、`launch.yaml`（放量启动）、`trend.yaml`（趋势）、`dormant.yaml`（冷门启动）、`reversal.yaml`（反弹回落）。`--config` 也可以传单个 YAML 文件（如 `config/launch-trade.yaml`），各段写在同一个文件里。
+日常监控的配置是 `config/default/` 目录，`--config` 不传时就用它：程序读取目录下全部 `.yaml` 文件，按顶层键合并成一份配置，同一个顶层键出现在两个文件里会直接报错。`common.yaml` 放交易所连接 `gate` 与提醒分发 `alerts`，每种提醒单独一个文件：`instant.yaml`（瞬时异动，含超短提醒的 `instant.ultra`）、`spike.yaml`（短时异动）、`launch.yaml`（放量启动）、`trend.yaml`（趋势）、`dormant.yaml`（冷门启动）、`reversal.yaml`（反弹回落）。`--config` 也可以传单个 YAML 文件（如 `config/launch-trade.yaml`），各段写在同一个文件里。
 
 主要参数：
 
@@ -479,8 +496,8 @@ $env:PRICE_ALERT_WEBHOOK_URL = "https://example.com/your-webhook"
 - `gate.rest_rate_limit_per_second` / `gate.rest_rate_limit_burst`：所有 REST 请求共用的令牌桶速率与突发额度，默认 10 次/秒、突发 20 次。交易所限频按单位时间的请求数计算，而合约池大小只决定单轮请求数，因此上限必须加在时间维度上：合约池再大、断线重连再频繁，长期平均速率都收敛到该值，只会拉长一轮预热或回补的耗时。注意突发额度是瞬时放行的额度——桶攒满时可以一次发出 20 个请求，限制的是长期平均速率而非任意一秒内的绝对上限，所以突发额度不应超过交易所在一个限频窗口内的配额——Gate 公共接口的官方口径是每个端点每 10 秒 200 次（响应头 `X-Gate-RateLimit-Limit` 实测同为 200），折合平均 20 次/秒，而本项目的令牌桶是所有端点共用的，比按端点计算更保守。若日志出现 429，应下调速率而不是调高重试次数；
 - `gate.rest_retries`：单个请求的最大尝试次数。429 按交易所告知的恢复时刻等待（封顶 30 秒）：优先读 HTTP 标准头 `Retry-After`，Gate 实际不返回该头，恢复时刻放在专有头 `X-Gate-RateLimit-Reset-Timestamp`（Unix 秒级绝对时间戳）里；两者都没有时才按 2 秒起的指数退避，明显长于其他临时故障的 0.5 秒，避免在限频期间继续加码请求；
 - `gate.warmup_concurrency`：K 线预热与断线回补共用的并发上限，两者共用同一个信号量，峰值并发不会叠加；
-- `instant`、`ultra` 与 `spike` 三段结构相同，分别是瞬时异动、超短提醒与短时异动（下面写作 `<段>.*`），没写的项取各自的代码默认值，不会沿用另一段；只有 `instant` 有 `streak`：
-- `<段>.enabled`：是否启用，默认开启（`ultra` 默认关闭）；关闭后不创建该检测器，也不订阅、预热它的合约池。`instant`、`ultra`、`spike`、`trend`、`launch.rise` / `launch.fall`、`dormant`、`reversal` 至少要启用一个；
+- `instant` 与 `spike` 两段结构相同，分别是瞬时异动与短时异动（下面写作 `<段>.*`），没写的项取各自的代码默认值，不会沿用另一段；只有 `instant` 有 `streak`、`ultra`（超短提醒的窗口）与 `shared_cooldown_seconds`：
+- `<段>.enabled`：是否启用，默认开启；关闭后不创建该检测器，也不订阅、预热它的合约池（`instant` 关闭时超短提醒一起关闭）。`instant`、`spike`、`trend`、`launch.rise` / `launch.fall`、`dormant`、`reversal` 至少要启用一个；
 - `<段>.min_volume_24h_quote`：24 小时 USDT 计价成交额门槛，默认 10M；趋势、放量启动的合约池另见 `trend.min_volume_24h_quote` / `launch.rise.min_volume_24h_quote` 等；
 - `<段>.candle_interval`：ATR K 线周期；
 - `<段>.atr_period`：Wilder ATR 周期；
@@ -495,10 +512,11 @@ $env:PRICE_ALERT_WEBHOOK_URL = "https://example.com/your-webhook"
   - `cooldown_per_direction`：冷却按方向分开算（默认 false）：开启后急涨后的冷却只挡急涨、不挡急跌，反之亦然。冷却调到几分钟时，不分方向会把反方向那段新行情的第一条挡掉（研究第十五、十六轮，见 [move_accuracy.md](research/move_accuracy/move_accuracy.md) 第二十三、二十四节）；`check-config` 与回放的规则说明会标出「急涨、急跌分开算」；
   - `prior_seconds` / `min_prior_move_percent`：前置走势，窗口开始前 `prior_seconds` 秒（60~3600，默认 300）到窗口基准价逆着急动方向至少走了多少（百分比，null 不判），见上文「短时异动」；
   - `min_trade_burst_ratio`：最近 1 分钟成交笔数 ÷ 最近 1 小时每分钟平均笔数的下限，null 不判，必须小于 60；
-  - `min_atr_percent`：判定所用 ATR ÷ 这一秒价格的下限（%，即合约最近每分钟的平均波幅），null 不判（`instant`、`spike` 代码默认不判，`ultra` 短窗口默认 1.6、长窗口默认 2），必须大于 0；与两个附加条件一样只拦这一秒、不清零确认；
+  - `min_atr_percent`：判定所用 ATR ÷ 这一秒价格的下限（%，即合约最近每分钟的平均波幅），null 不判（`instant`、`spike` 代码默认不判，`instant.ultra` 短窗口默认 1.6、长窗口默认 2），必须大于 0；与两个附加条件一样只拦这一秒、不清零确认；
 - `<段>.long_window.lookback_seconds` 必须大于 `short_window.lookback_seconds`；`long_window.cooldown_seconds` 不能小于长窗口长度，不填写时等于长窗口长度（短窗口冷却没有这条限制）；
 - `instant` 的代码默认值：短窗口 30 秒、1.5 ATR 且 1%、连续 3 秒、10 笔、冷却 30 秒；长窗口 180 秒（5 分钟填 300）、2 ATR 且 2%、连续 3 秒、30 笔；两个附加条件不判；
-- `ultra` 的代码默认值（研究第十、十一轮）：合约池 5M；短窗口 60 秒、1 ATR 且 4%、连续 2 秒、30 笔、冷却 60 秒、ATR ≥ 价格的 1.6%；长窗口 180 秒、1.8 ATR 且 2%、连续 1 秒、30 笔、ATR ≥ 价格的 2%，`after_short_step_percent` 为 null（1 分钟窗口报过后不拦，只有 `ultra` 的长窗口有这一项）；
+- `instant.ultra`：超短提醒的两个窗口，与 `instant` 的窗口在同一个检测器里，合约池、K 线与 ATR 参数取 `instant` 段的（自己不能写这些键）。`enabled` 默认 false；`short_window` / `long_window` 的键与上面相同（`long_window` 另有 `enabled`，长窗口必须长于短窗口），代码默认值（研究第十、十一轮）：短窗口 60 秒、1 ATR 且 4%、连续 2 秒、30 笔、冷却 60 秒、ATR ≥ 价格的 1.6%；长窗口 180 秒、1.8 ATR 且 2%、连续 1 秒、30 笔、ATR ≥ 价格的 2%，`after_short_step_percent` 为 null（1 分钟窗口报过后不拦，只有超短提醒的长窗口有这一项）；
+- `instant.shared_cooldown_seconds`：检测器里所有窗口（含超短提醒的）共用的冷却（秒，1~86400），任一窗口报出后同合约同方向都不报，急涨、急跌分开算；代码默认 null 不共享，见上文「共用冷却」；
 - `spike` 的代码默认值（方案 A）：短窗口 10 秒、1 ATR 且 1%、连续 1 秒、15 笔、冷却 30 秒；长窗口 180 秒、1.8 ATR 且 1.6%、连续 3 秒、30 笔；两个窗口都是前置走势逆向 ≥ 2%（回看 300 秒）、成交笔数暴增 ≥ 4 倍；
 - `instant.streak.enabled` / `min_alerts` / `gap_tolerance_seconds`：瞬时异动短窗口同向连发时的连续提醒，默认开启、连续 3 条、相邻间隔 ≤ 短窗口冷却 + 30 秒，见上文「连续提醒」；
 - `trend.enabled`：是否启用 K 线形态趋势提醒，默认开启；关闭后不创建趋势检测器，也不会多拉 K 线；
@@ -547,8 +565,7 @@ $env:PRICE_ALERT_WEBHOOK_URL = "https://example.com/your-webhook"
 ```text
 config/default/              日常监控配置（目录下全部 .yaml 合并）
 ├── common.yaml              Gate 连接与提醒分发
-├── instant.yaml             瞬时异动（ATR，原短时异动）
-├── ultra.yaml               超短提醒（1 分钟 + 3 分钟窗口，研究第十、十一轮）
+├── instant.yaml             瞬时异动（ATR，原短时异动）与超短提醒（1 分钟 + 3 分钟窗口），各窗口共用冷却
 ├── spike.yaml               短时异动（ATR + 前置走势 + 成交暴增，研究第四轮方案 A）
 ├── launch.yaml              放量启动（上涨、下跌）
 ├── trend.yaml               K 线趋势
@@ -557,7 +574,7 @@ config/default/              日常监控配置（目录下全部 .yaml 合并�
 config/launch-trade.yaml     交易用的放量启动实例（只开放量上涨，参数取 S5）
 config/launch-f1.yaml        待验证的放量参数（launch_grid.md 第二轮 F1，只开放量启动，与日常监控同时运行对照）
 src/price_alert/              分层：common ← exchange ← detectors ← notify ← 顶层（回放、模拟经 assembly 组装检测器）
-├── cli.py                   run/universe/check-config/simulate/replay/instant-replay/ultra-replay/trend-replay/launch-replay/dormant-replay/reversal-replay/sounds
+├── cli.py                   run/universe/check-config/simulate/replay/instant-replay/trend-replay/launch-replay/dormant-replay/reversal-replay/sounds
 ├── config.py                汇总各配置段（AppConfig）与读取 YAML
 ├── detection.py             服务对检测器的约定（多个检测器共用成交与合约池）
 ├── assembly.py              按配置组装检测器与 REST 客户端（各入口共用）
@@ -575,12 +592,12 @@ src/price_alert/              分层：common ← exchange ← detectors ← not
 ├── detectors/               各类提醒（每个子包只经 assembly 接入）
 │   ├── alerts.py            全部提醒类型的汇总
 │   ├── replay.py            各回放共用的时间解析、报价精度、区间推算与取数
-│   ├── spike/               瞬时异动、超短提醒与短时异动（同一套检测器，三组参数）
+│   ├── spike/               瞬时异动（含超短提醒的窗口）与短时异动（同一套检测器，两组参数）
 │   │   ├── windows.py       观察窗口规则与逐秒判定记录
 │   │   ├── detector.py      ATR 标准化异动检测（多窗口）
 │   │   ├── streak.py        瞬时异动短窗口同向连发的连续提醒
 │   │   ├── alerts.py        异动提醒模型与文本
-│   │   ├── config.py        instant、ultra、spike 配置段
+│   │   ├── config.py        instant（含 instant.ultra）、spike 配置段
 │   │   ├── replay.py        历史成交回放与逐秒判定解释
 │   │   └── simulate.py      合成行情验证
 │   ├── trend/               K 线形态趋势提醒

@@ -17,6 +17,15 @@ WindowName = Literal["short", "long"]
 
 WINDOW_LABELS: dict[WindowName, str] = {"short": "短窗口", "long": "长窗口"}
 
+# 同一套判定按三组参数跑成三种提醒：瞬时异动（instant，急拉急砸都报）、
+# 超短提醒（ultra，1 分钟与 3 分钟窗口补抓慢一些的大幅单边行情，与瞬时异动在同一个检测器里）
+# 与短时异动（spike，只报逆势、成交涌入的急动）。种类跟着窗口走：一个检测器里可以有不同种类的窗口，
+# 提醒的标签、音效与 JSONL 的 kind 都按触发它的窗口定。
+SpikeKind = Literal["instant", "ultra", "spike"]
+NAMES: dict[SpikeKind, str] = {"instant": "瞬时异动", "ultra": "超短提醒", "spike": "短时异动"}
+# 提醒标签的前缀，接「急涨」「急跌」。
+PREFIXES: dict[SpikeKind, str] = {"instant": "瞬时", "ultra": "超短", "spike": "短时"}
+
 # 成交笔数暴增：最近 BURST_SECONDS 秒的成交笔数与最近 BURST_BASE_SECONDS 秒的每分钟平均相比。
 # 两个长度固定、不开放成配置：倍数门槛是按 1 分钟对 1 小时定的，换了长度门槛就失去含义。
 BURST_SECONDS = 60
@@ -51,6 +60,12 @@ class SpikeWindow:
     # 冷却按方向分开算：急涨后的冷却不挡急跌，反之亦然。
     # 冷却一长，不分方向会把反方向那段新行情的第一条挡掉（研究第十六轮）。
     cooldown_per_direction: bool = False
+    # 这个窗口报出的是哪一种提醒；同一个检测器里窗口按（种类, 名称）区分。
+    kind: SpikeKind = "spike"
+
+    @property
+    def key(self) -> tuple[SpikeKind, WindowName]:
+        return (self.kind, self.name)
 
     def __post_init__(self) -> None:
         # 检测器直接信任这些值做时间运算，非法组合在构造时拦下，比运行中静默不提醒更容易发现。
@@ -93,7 +108,13 @@ class SpikeWindow:
         )
 
 
-def describe_rule(window: SpikeWindow) -> str:
+def window_label(window: SpikeWindow, with_kind: bool = False) -> str:
+    """窗口在输出里的名字；一个检测器里有不止一种窗口时（瞬时异动与超短提醒）带上种类，否则两个「短窗口」分不清。"""
+    label = WINDOW_LABELS[window.name]
+    return f"{NAMES[window.kind]}·{label}" if with_kind else label
+
+
+def describe_rule(window: SpikeWindow, with_kind: bool = False) -> str:
     extra = ""
     if window.min_prior_move_percent is not None:
         extra += f"，此前 {describe_window(window.prior_seconds)}逆向 ≥ {window.min_prior_move_percent:g}%"
@@ -105,7 +126,7 @@ def describe_rule(window: SpikeWindow) -> str:
         extra += (f"，短窗口同向提醒后 {window.cooldown_seconds} 秒内须比它再走远 "
                   f"{window.after_short_step_percent:g}%")
     return (
-        f"{WINDOW_LABELS[window.name]}：{describe_window(window.lookback_seconds)}内涨跌 ≥ "
+        f"{window_label(window, with_kind)}：{describe_window(window.lookback_seconds)}内涨跌 ≥ "
         f"{window.min_change_percent:g}% 且 ≥ {window.trigger_atr_multiple:g} ATR，"
         f"窗口成交 ≥ {window.min_window_trades} 笔，连续 {window.confirmation_seconds} 秒{extra}，"
         f"冷却 {window.cooldown_seconds} 秒{'（急涨、急跌分开算）' if window.cooldown_per_direction else ''}"
@@ -168,3 +189,5 @@ class WindowEvaluation:
     # 两个附加条件的取值，只在判到这一步时计算：前置走势为带符号的实际涨跌幅（急涨之前是负的）。
     prior_change_percent: float | None = None
     trade_burst_ratio: float | None = None
+    # 窗口的种类，与 window 一起确定是哪个窗口（瞬时异动与超短提醒的窗口都叫 short / long）。
+    kind: SpikeKind = "spike"

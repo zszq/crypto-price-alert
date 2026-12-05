@@ -198,12 +198,12 @@ def test_simulate_skips_windows_when_spike_is_disabled(capsys):
     assert "急涨]" not in capsys.readouterr().out
 
 
-def test_simulate_ultra_alone_reports_one_alert_per_window(capsys):
+def test_simulate_ultra_reports_one_alert_per_window_with_its_own_label(capsys):
     # 超短提醒的两个窗口都带 ATR 占比下限，合成行情要能满足它；标签用自己的前缀。
+    # 瞬时异动只留一个窗口（关长窗口），共用冷却不影响模拟（每个窗口单独跑）。
     config = AppConfig.model_validate(
         {
-            "instant": {"enabled": False},
-            "ultra": {"enabled": True},
+            "instant": {"long_window": {"enabled": False}, "ultra": {"enabled": True}, "shared_cooldown_seconds": 180},
             "spike": {"enabled": False},
             "trend": {"enabled": False},
             "launch": {"rise": {"enabled": False}},
@@ -213,19 +213,18 @@ def test_simulate_ultra_alone_reports_one_alert_per_window(capsys):
         }
     )
 
-    assert asyncio.run(cli.simulate(config)) == 2 == cli.expected_simulated_alerts(config)
+    assert asyncio.run(cli.simulate(config)) == 3 == cli.expected_simulated_alerts(config)
     output = capsys.readouterr().out
     assert output.count("[超短急涨]") == 2
+    assert output.count("[瞬时急涨]") == 1
     assert "1分钟内价格上涨" in output
     assert "3分钟内价格上涨" in output
 
 
-@pytest.mark.parametrize(
-    ("command", "section"), [("replay", "spike"), ("instant-replay", "instant"), ("ultra-replay", "ultra")]
-)
+@pytest.mark.parametrize(("command", "section"), [("replay", "spike"), ("instant-replay", "instant")])
 def test_spike_replay_commands_pick_their_own_section(monkeypatch, command, section):
     captured = {}
-    config = AppConfig.model_validate({"ultra": {"enabled": True}})
+    config = AppConfig.model_validate({"instant": {"ultra": {"enabled": True}}})
     monkeypatch.setattr(cli, "_load_config_or_exit", lambda path: config)
     monkeypatch.setattr(cli, "replay", lambda config, args, spike: captured.update(spike=spike))
     monkeypatch.setattr("sys.argv", ["price_alert", command, "QNT", "--start", "2026-09-28 09:25"])

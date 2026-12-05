@@ -21,7 +21,7 @@ from engine8 import ROWS8
 from r8 import KEEP, Params, alerts, chunks, load_chunk, table
 from sim import Simulator, load, row_count
 
-from price_alert.assembly import build_detector
+from price_alert.assembly import build_detector, build_windows
 from price_alert.common.models import Candle, PriceTick
 from price_alert.config import load_config
 
@@ -37,7 +37,11 @@ def detector_alerts(key: str) -> set[tuple[int, int]]:
     prev = load_klines(symbol, previous_month(month))
     prev = prev[prev[:, 0] >= start - EXTRA_WARM * 60] if len(prev) else prev
     candles = [Candle(datetime.fromtimestamp(r[0], UTC), r[5], r[3], r[4], r[2]) for r in prev]
-    detector = build_detector(load_config(CONFIG).ultra, streak=False)
+    # 超短提醒后来并进了瞬时异动的检测器（研究报告第二十五节）：这里只取它的窗口、不共用冷却，补齐上限按超短窗口自己的。
+    instant = load_config(CONFIG).instant
+    instant = instant.model_validate({**instant.model_dump(), "shared_cooldown_seconds": None})
+    windows = [window for window in build_windows(instant) if window.kind == "ultra"]
+    detector = build_detector(instant, windows=windows, streak=False)
     detector.add_symbol(symbol, candles, 1e9)
     t, price, size = load_trades(symbol, month)
     out = set()

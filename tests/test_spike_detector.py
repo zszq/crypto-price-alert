@@ -647,6 +647,107 @@ def test_after_short_step_is_only_for_the_long_window():
     assert "短窗口同向提醒后 40 秒内须比它再走远 2%" in describe_rule(long_window(after_short_step_percent=2.0))
 
 
+def merged(*windows: SpikeWindow, shared: int | None = None, observer=None, streak=None) -> AtrSpikeDetector:
+    # 瞬时异动与超短提醒的窗口在同一个检测器里（assembly 按 instant 段组装），窗口按种类区分。
+    return AtrSpikeDetector(
+        atr_period=3,
+        candle_interval_seconds=60,
+        max_atr_age_seconds=180,
+        windows=list(windows),
+        observer=observer,
+        streak=streak,
+        shared_cooldown_seconds=shared,
+    )
+
+
+def kinds_fired(alerts) -> list[tuple[str, str, str, int]]:
+    return [(alert.kind, window, direction, second) for alert, (window, direction, second) in zip(
+        alerts, fired(alerts), strict=True
+    )]
+
+
+def test_windows_of_different_kinds_share_a_detector_but_keep_their_own_cooldowns_and_labels():
+    instant = short_window(kind="instant")
+    ultra = long_window(name="short", kind="ultra")
+    evaluations = []
+    instance = merged(instant, ultra, observer=evaluations.append)
+    instance.add_symbol("BTC_USDT", history(1.0), 1_000_000_000)
+
+    prices = {second: 100.0 for second in range(41)} | {second: 103.0 for second in range(41, 60)}
+    alerts = feed_prices(instance, "BTC_USDT", prices)
+
+    # 两个窗口都叫 short，但种类不同、冷却各记各的：同一秒各报一条，标签按窗口的种类。
+    assert kinds_fired(alerts) == [("instant", "short", "surge", 43), ("ultra", "short", "surge", 43)]
+    assert [alert.label for alert in alerts] == ["瞬时急涨", "超短急涨"]
+    assert {item.kind for item in evaluations} == {"instant", "ultra"}
+    assert instance.kind == "instant"
+    assert "超短提醒·短窗口：40秒内" in describe_rule(ultra, with_kind=True)
+    with pytest.raises(ValueError, match="不能重复"):
+        merged(instant, short_window(kind="instant", lookback_seconds=20))
+
+
+def test_shared_cooldown_reports_one_move_once_across_windows_but_not_across_directions():
+    evaluations = []
+    instance = merged(
+        short_window(kind="instant"), long_window(name="short", kind="ultra"), shared=120, observer=evaluations.append
+    )
+    instance.add_symbol("BTC_USDT", history(1.0), 1_000_000_000)
+
+    # 第 41 秒跳到 103：两个窗口第 43 秒同时满足，共用冷却下只报排在前面的瞬时异动；
+    # 第 61 秒起跌到 96，急跌不受急涨的共用冷却拦（瞬时异动自己的冷却不分方向，拦下了急跌）。
+    prices = {second: 100.0 for second in range(41)} | {second: 103.0 for second in range(41, 61)}
+    prices |= {second: 96.0 for second in range(61, 70)}
+    alerts = feed_prices(instance, "BTC_USDT", prices)
+
+    assert kinds_fired(alerts) == [("instant", "short", "surge", 43), ("ultra", "short", "drop", 63)]
+    held = [item for item in evaluations if item.kind == "ultra" and item.outcome is Outcome.COOLDOWN]
+    assert held and held[0].second == BASE + timedelta(minutes=3, seconds=42)
+    with pytest.raises(ValueError, match="shared_cooldown_seconds"):
+        merged(short_window(), shared=0)
+
+
+def test_shared_cooldown_expires_like_a_window_cooldown():
+    instance = merged(short_window(kind="instant", cooldown_seconds=200), long_window(name="short", kind="ultra"),
+                      shared=30)
+    instance.add_symbol("BTC_USDT", history(1.0), 1_000_000_000)
+
+    # 共用冷却 30 秒从第 43 秒的瞬时异动算起：超短窗口被拦下后重新确认，第 73 秒起才能报（行情仍在门槛之上）。
+    prices = {second: 100.0 for second in range(41)} | {second: 103.0 for second in range(41, 80)}
+    alerts = feed_prices(instance, "BTC_USDT", prices)
+
+    assert [item[:3] for item in kinds_fired(alerts)] == [("instant", "short", "surge"), ("ultra", "short", "surge")]
+    assert 73 <= fired(alerts)[1][2] <= 75
+
+
+def test_after_short_only_looks_at_the_short_window_of_its_own_kind():
+    instance = merged(short_window(kind="instant"), long_window(kind="ultra", after_short_step_percent=2.0))
+    instance.add_symbol("BTC_USDT", history(1.0), 1_000_000_000)
+
+    prices = {second: 100.0 for second in range(41)} | {second: 103.0 for second in range(41, 60)}
+    alerts = feed_prices(instance, "BTC_USDT", prices)
+
+    # 超短提醒的长窗口只被超短提醒自己的短窗口拦，瞬时异动的短窗口报过不算。
+    assert kinds_fired(alerts) == [("instant", "short", "surge", 43), ("ultra", "long", "surge", 43)]
+    assert alerts[1].after_short_change_percent is None
+
+
+def test_streak_only_counts_the_short_window_of_the_main_kind():
+    instance = merged(
+        short_window(kind="instant", min_change_percent=50.0, cooldown_seconds=0),
+        long_window(name="short", kind="ultra", lookback_seconds=11, min_change_percent=0.5, trigger_atr_multiple=0.8,
+                    cooldown_seconds=0),
+        streak=StreakRule(min_alerts=2, max_gap_seconds=5),
+    )
+    instance.add_symbol("BTC_USDT", history(1.0), 1_000_000_000)
+
+    prices = {second: 100.0 for second in range(12)} | {second: 101.0 for second in range(12, 19)}
+    alerts = feed_prices(instance, "BTC_USDT", prices)
+
+    # 超短提醒的短窗口连报几条也不串成连续提醒：连续提醒的标签与间隔都是按瞬时异动的短窗口定的。
+    assert len(alerts) >= 2
+    assert all(isinstance(alert, PriceAlert) and alert.kind == "ultra" for alert in alerts)
+
+
 def test_long_window_baseline_carries_price_through_gap_longer_than_fill_limit():
     evaluations = []
     instance = AtrSpikeDetector(

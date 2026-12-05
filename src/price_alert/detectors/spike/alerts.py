@@ -7,15 +7,10 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from price_alert.common.formatting import beijing_time, describe_window, format_price
-from price_alert.detectors.spike.windows import WindowName
+from price_alert.detectors.spike.windows import NAMES, PREFIXES, SpikeKind, WindowName
 
-# 同一个 AtrSpikeDetector 按三组参数跑成三种提醒：瞬时异动（instant，急拉急砸都报）、
-# 超短提醒（ultra，1 分钟与 3 分钟窗口补抓慢一些的大幅单边行情）与短时异动（spike，只报逆势、成交涌入的急动）。
-# kind 写进 JSONL，下游据此区分。
-SpikeKind = Literal["instant", "ultra", "spike"]
-NAMES: dict[SpikeKind, str] = {"instant": "瞬时异动", "ultra": "超短提醒", "spike": "短时异动"}
-# 提醒标签的前缀，接「急涨」「急跌」。
-PREFIXES: dict[SpikeKind, str] = {"instant": "瞬时", "ultra": "超短", "spike": "短时"}
+# 种类与名称随窗口定义（windows.py），这里转出，各处仍从 alerts 取用；kind 写进 JSONL，下游据此区分。
+__all__ = ["NAMES", "PREFIXES", "PriceAlert", "SpikeKind", "format_change", "format_spike_alert", "format_window"]
 
 
 @dataclass(frozen=True, slots=True)

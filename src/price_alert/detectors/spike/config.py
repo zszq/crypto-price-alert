@@ -1,5 +1,6 @@
-"""瞬时异动（instant 段）、超短提醒（ultra 段）与短时异动（spike 段）的配置：合约池门槛、共用的 K 线/ATR 参数、
-短/长观察窗口，瞬时异动另有连续提醒。三者结构相同，只在代码默认值上不同。
+"""瞬时异动（instant 段）与短时异动（spike 段）的配置：合约池门槛、共用的 K 线/ATR 参数、短/长观察窗口。
+两者结构相同，只在代码默认值上不同；瞬时异动另有连续提醒，以及与它在同一个检测器里的超短提醒窗口（instant.ultra）
+和各窗口共用的冷却。
 """
 
 from __future__ import annotations
@@ -155,19 +156,6 @@ class AtrSpikeConfig(BaseModel):
         return self
 
 
-class InstantConfig(AtrSpikeConfig):
-    """瞬时异动（instant 段）：急拉急砸都报，量大；短窗口同向连发时追加连续提醒。"""
-
-    streak: StreakConfig = Field(default_factory=StreakConfig)
-
-
-class SpikeConfig(AtrSpikeConfig):
-    """短时异动（spike 段）：只报此前逆向走过一段、成交突然涌入的急动，提醒后更常沿提醒方向继续走。"""
-
-    short_window: SpikeShortWindowConfig = Field(default_factory=SpikeShortWindowConfig)
-    long_window: SpikeLongWindowConfig = Field(default_factory=SpikeLongWindowConfig)
-
-
 class UltraLongWindowConfig(LongWindowConfig):
     """超短提醒的 3 分钟窗口：瞬时异动原来的长窗口，只报平时就波动大的合约（研究第十轮）。冷却不填写时等于窗口长度。"""
 
@@ -177,20 +165,50 @@ class UltraLongWindowConfig(LongWindowConfig):
     confirmation_seconds: int = Field(default=1, ge=1, le=10)
     min_atr_percent: float | None = Field(default=2.0, gt=0, le=100)
     # 1 分钟窗口同方向报过后、本窗口冷却时长内，价格须比那条提醒顺方向再走远这么多（%）才报；null 不拦（研究第十三轮）。
-    # 代码默认不拦：用户要先看实际效果，日常监控在 config/default/ultra.yaml 开启。只有超短提醒有这一项。
+    # 代码默认不拦：用户要先看实际效果，日常监控在 config/default/instant.yaml 开启。只有超短提醒有这一项。
     after_short_step_percent: float | None = Field(default=None, gt=0, le=100)
 
 
-class UltraConfig(AtrSpikeConfig):
-    """超短提醒（ultra 段）：瞬时异动 10 / 30 秒窗口之外，补抓 1 ~ 3 分钟里走出来的大幅单边行情。
+class UltraConfig(BaseModel):
+    """超短提醒（instant.ultra）：瞬时异动的窗口之外，补抓 1 ~ 3 分钟里走出来的大幅单边行情。
 
     瞬时异动只有两个窗口位置，第八轮起给了 10 秒与 30 秒，原来的 3 分钟窗口改由这里的长窗口跑（研究第十轮），
-    短窗口是 1 分钟（第十一轮）：同一段行情常比 3 分钟窗口早约 1 分钟报出。合约池、冷却各自独立，不带连续提醒。
+    短窗口是 1 分钟（第十一轮）：同一段行情常比 3 分钟窗口早约 1 分钟报出。
+    两个窗口与瞬时异动的窗口在同一个检测器里：合约池、K 线与 ATR 参数取 instant 段的，秒级数据共用一份；
+    各窗口的确认与冷却照旧独立，提醒标签仍是「超短」，不带连续提醒。
     """
 
-    # 代码默认关闭：只开放量、只开瞬时异动备选等单文件实例没写 ultra 段时不会多跑一个检测器；
-    # 日常监控在 config/default/ultra.yaml 开启。
+    model_config = ConfigDict(extra="forbid")
+
+    # 代码默认关闭：只开放量等单文件实例开着瞬时异动时也不会多出两个窗口；日常监控在 config/default/instant.yaml 开启。
     enabled: bool = False
-    min_volume_24h_quote: float = Field(default=5_000_000, gt=0)
     short_window: UltraShortWindowConfig = Field(default_factory=UltraShortWindowConfig)
     long_window: UltraLongWindowConfig = Field(default_factory=UltraLongWindowConfig)
+
+    @model_validator(mode="after")
+    def validate_windows(self) -> UltraConfig:
+        if self.long_window.enabled and self.long_window.lookback_seconds <= self.short_window.lookback_seconds:
+            # 与 AtrSpikeConfig 同理：长窗口不比短窗口长时只会多出一套重复门槛。
+            raise ValueError("long_window.lookback_seconds 必须大于 short_window.lookback_seconds")
+        return self
+
+
+class InstantConfig(AtrSpikeConfig):
+    """瞬时异动（instant 段）：急拉急砸都报，量大；短窗口同向连发时追加连续提醒。
+
+    超短提醒（instant.ultra）的窗口跑在同一个检测器里，合约池、K 线与 ATR 参数都用本段的；
+    两者报的常是同一段行情（研究报告第二十五节），所以可以共用冷却（shared_cooldown_seconds）。
+    """
+
+    streak: StreakConfig = Field(default_factory=StreakConfig)
+    ultra: UltraConfig = Field(default_factory=UltraConfig)
+    # 任何一个窗口（含超短提醒的）报出后，同合约同方向这么多秒内所有窗口都不报；null 不共享，各窗口只看自己的冷却。
+    # 按方向分开：急涨的冷却不挡急跌。代码默认不共享，日常监控在 config/default/instant.yaml 开启。
+    shared_cooldown_seconds: int | None = Field(default=None, ge=1, le=86400)
+
+
+class SpikeConfig(AtrSpikeConfig):
+    """短时异动（spike 段）：只报此前逆向走过一段、成交突然涌入的急动，提醒后更常沿提醒方向继续走。"""
+
+    short_window: SpikeShortWindowConfig = Field(default_factory=SpikeShortWindowConfig)
+    long_window: SpikeLongWindowConfig = Field(default_factory=SpikeLongWindowConfig)

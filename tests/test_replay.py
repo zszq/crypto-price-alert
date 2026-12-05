@@ -98,6 +98,23 @@ def test_render_lists_alerts_rules_and_threshold_rows():
     assert "100.00 → 103.00" in text
 
 
+def test_render_names_windows_by_kind_when_ultra_runs_in_the_instant_detector():
+    plan, data = jump_scenario()
+    config = InstantConfig.model_validate({"ultra": {"enabled": True}, "shared_cooldown_seconds": 180})
+
+    result = run_replay(config, plan, data)
+    text = "\n".join(render_replay(result))
+
+    # 3% 的急拉够不上超短提醒的门槛（4%、ATR 占比 1.6%），只有瞬时异动的短窗口报；共用冷却拦下同一秒的长窗口。
+    assert [(alert.kind, alert.window) for alert in result.alerts] == [("instant", "short")]
+    assert "瞬时异动、超短提醒回放 QNT_USDT" in text
+    # 四个窗口里有两个短窗口、两个长窗口，都带上种类才分得清。
+    assert "瞬时异动·短窗口：30秒内涨跌 ≥ 1%" in text
+    assert "超短提醒·短窗口：1分钟内涨跌 ≥ 4%" in text
+    assert "  超短提醒·长窗口：" in text
+    assert "| 瞬时异动·长窗口 |" in text
+
+
 def test_render_explains_quiet_market_without_alerts():
     plan = plan_replay("QNT_USDT", START, END, InstantConfig())
     trades = trades_per_second(plan.feed_start, END + SETTLE_MARGIN, lambda _moment: 100.0)

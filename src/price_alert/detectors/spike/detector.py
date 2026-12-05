@@ -12,12 +12,13 @@ from typing import Literal
 
 from price_alert.common.indicators import WilderAtr
 from price_alert.common.models import Candle, PriceTick
-from price_alert.detectors.spike.alerts import PriceAlert, SpikeKind
+from price_alert.detectors.spike.alerts import PriceAlert
 from price_alert.detectors.spike.streak import StreakAlert, StreakRule, StreakTracker
 from price_alert.detectors.spike.windows import (
     BURST_BASE_SECONDS,
     BURST_SECONDS,
     Outcome,
+    SpikeKind,
     SpikeWindow,
     WindowEvaluation,
     WindowName,
@@ -26,7 +27,7 @@ from price_alert.detectors.spike.windows import (
 # 基准桶允许比目标时刻早的秒数：成交稀疏时恰好落在目标秒上的桶未必存在，差一两秒不影响位移的含义。
 BASELINE_TOLERANCE_SECONDS = 2
 Direction = Literal["surge", "drop"]
-_CooldownKey = tuple[str, WindowName] | tuple[str, WindowName, Direction]
+_CooldownKey = tuple[str, SpikeKind, WindowName] | tuple[str, SpikeKind, WindowName, Direction]
 
 
 class _SecondHistory:
@@ -185,18 +186,25 @@ class AtrSpikeDetector:
         observer: Callable[[WindowEvaluation], None] | None = None,
         streak: StreakRule | None = None,
         history_seconds: int = 0,
-        kind: SpikeKind = "spike",
+        shared_cooldown_seconds: int | None = None,
     ) -> None:
-        """history_seconds 是子类另外需要的逐秒成交历史（秒），与各窗口附加条件所需的取较长者；
-        kind 区分按瞬时异动还是短时异动的参数在跑，只影响提醒的标签与 kind 字段，不影响判定。"""
+        """history_seconds 是子类另外需要的逐秒成交历史（秒），与各窗口附加条件所需的取较长者。
+
+        shared_cooldown_seconds：任何一个窗口提醒后，同合约同方向这么多秒内所有窗口都不报（各窗口自己的冷却照旧）；
+        None 不共享。瞬时异动与超短提醒的窗口在同一个检测器里，同一段行情常被几个窗口先后报出，
+        共用冷却后每段行情只报一次，抓到的行情不变（研究报告第二十五节）。按方向分开：急涨的冷却不挡急跌。
+        """
         if not windows:
             raise ValueError("至少需要一个观察窗口")
-        if len({window.name for window in windows}) != len(windows):
-            raise ValueError("观察窗口名称不能重复")
+        if len({window.key for window in windows}) != len(windows):
+            raise ValueError("观察窗口（种类, 名称）不能重复")
+        if shared_cooldown_seconds is not None and shared_cooldown_seconds <= 0:
+            raise ValueError("shared_cooldown_seconds 必须大于 0")
         self.atr_period = atr_period
         self.candle_interval_seconds = candle_interval_seconds
         self.max_atr_age = timedelta(seconds=max_atr_age_seconds)
-        # 各窗口判定与冷却互不影响；顺序只决定同一秒多个窗口都提醒时的输出先后。
+        # 各窗口判定与冷却互不影响（设了共用冷却时除外）；顺序决定同一秒多个窗口都提醒时的输出先后，
+        # 共用冷却下同一秒同方向只有排在前面的窗口报出。
         self.windows = tuple(windows)
         self._observer = observer
         self._cooldowns = tuple(timedelta(seconds=window.cooldown_seconds) for window in self.windows)
@@ -209,16 +217,25 @@ class AtrSpikeDetector:
         # 按（合约, 窗口）记录上次提醒：短窗口频繁提醒不能把长窗口的冷却一直续上；
         # 窗口设了 cooldown_per_direction 时再分方向（_cooldown_key）。
         self._last_alert: dict[_CooldownKey, datetime] = {}
-        # 有窗口设了 after_short_step_percent 时，按（合约, 方向）记短窗口上次提醒的时间与价格；
+        # 共用冷却按（合约, 方向）记任何窗口的上次提醒；与各窗口的冷却记录一样不随合约移出清除。
+        self._shared_cooldown = timedelta(seconds=shared_cooldown_seconds) if shared_cooldown_seconds else None
+        self._last_shared: dict[tuple[str, Direction], datetime] = {}
+        # 有窗口设了 after_short_step_percent 时，按（合约, 种类, 方向）记同种类短窗口上次提醒的时间与价格：
+        # 超短提醒的长窗口只看超短提醒的短窗口，不看同一检测器里瞬时异动的短窗口。
         # 分方向记：急涨刚报过又急跌，急跌那条不能把更早的急涨记录挤掉。与冷却记录一样不随合约移出清除。
         self._track_short = any(window.after_short_step_percent is not None for window in self.windows)
-        self._last_short: dict[tuple[str, Direction], tuple[datetime, float]] = {}
-        # 放行的长窗口提醒写明「比几分钟窗口的提醒再走远」，要知道短窗口长度。
-        self._short_lookback = next((w.lookback_seconds for w in self.windows if w.name == "short"), None)
-        # 只串联短窗口提醒：长窗口冷却等于窗口长度，本身就在描述持续行情，不需要再串。
-        self.kind = kind
+        self._last_short: dict[tuple[str, SpikeKind, Direction], tuple[datetime, float]] = {}
+        # 放行的长窗口提醒写明「比几分钟窗口的提醒再走远」，要知道同种类短窗口的长度。
+        self._short_lookback = {w.kind: w.lookback_seconds for w in self.windows if w.name == "short"}
+        # 检测器的主种类取第一个窗口的：服务日志、回放标题用它称呼这个检测器。
+        self.kind: SpikeKind = self.windows[0].kind
+        # 只串联主种类短窗口的提醒（目前即瞬时异动）：长窗口冷却等于窗口长度，本身就在描述持续行情，不需要再串；
+        # 同一检测器里超短提醒的窗口也不串，连续提醒的标签与间隔都是按瞬时异动的短窗口定的。
         self.streak_rule = streak
         self._streaks = StreakTracker(streak) if streak is not None else None
+        self._streak_window = next(
+            (index for index, w in enumerate(self.windows) if w.name == "short" and w.kind == self.kind), None
+        )
         # 前置走势与成交暴增要看窗口之前、乃至 1 小时的成交，秒桶只按窗口保留，所以另记一份逐秒价格与累计笔数。
         # 没有窗口用到它们时为 0，不记，实时监控不多花内存。
         span = max([history_seconds, *(window.history_seconds for window in self.windows)])
@@ -559,7 +576,8 @@ class AtrSpikeDetector:
         latest_price: float | None,
         atr_state: WilderAtr | None,
     ) -> list[PriceAlert | StreakAlert]:
-        """在所有窗口上评估一个已结束的秒；各窗口的冷却与确认进度互不影响，同一秒可以各报一条。"""
+        """在所有窗口上评估一个已结束的秒；各窗口的冷却与确认进度互不影响，同一秒可以各报一条。
+        设了共用冷却时，一个窗口报出后同合约同方向的其他窗口（含同一秒排在后面的）按冷却拦下。"""
         evaluations = [
             self._evaluate_window(symbol, state, window, candidate, current, latest_price, atr_state)
             for window, candidate in zip(self.windows, state.candidates, strict=True)
@@ -572,8 +590,16 @@ class AtrSpikeDetector:
             window = self.windows[index]
             key = self._cooldown_key(symbol, window, evaluation)
             previous_alert = self._last_alert.get(key)
+            assert evaluation.change_percent is not None
+            direction: Direction = "surge" if evaluation.change_percent > 0 else "drop"
+            shared_previous = self._last_shared.get((symbol, direction)) if self._shared_cooldown else None
             after_short = None
-            if previous_alert is not None and timestamp - previous_alert < self._cooldowns[index]:
+            if (previous_alert is not None and timestamp - previous_alert < self._cooldowns[index]) or (
+                shared_previous is not None
+                and self._shared_cooldown is not None
+                and timestamp - shared_previous < self._shared_cooldown
+            ):
+                # 共用冷却拦下与本窗口冷却拦下同样处理：重置本窗口的确认，冷却过后重新确认。
                 evaluations[index] = replace(evaluation, outcome=Outcome.COOLDOWN)
             elif (after_short := self._after_short(symbol, window, self._cooldowns[index], evaluation, timestamp)) and (
                 not after_short[1]
@@ -586,9 +612,11 @@ class AtrSpikeDetector:
                 )
                 alerts.append(alert)
                 self._last_alert[key] = timestamp
+                if self._shared_cooldown is not None:
+                    self._last_shared[(symbol, alert.direction)] = timestamp
                 if self._track_short and window.name == "short":
-                    self._last_short[(symbol, alert.direction)] = (timestamp, alert.price)
-                if self._streaks is not None and window.name == "short":
+                    self._last_short[(symbol, window.kind, alert.direction)] = (timestamp, alert.price)
+                if self._streaks is not None and index == self._streak_window:
                     # 紧跟在触发它的那条短窗口提醒之后，读者先看到这一波，再看到“已经连续几波”。
                     streak_alert = self._streaks.observe(alert)
                     if streak_alert is not None:
@@ -603,10 +631,10 @@ class AtrSpikeDetector:
     @staticmethod
     def _cooldown_key(symbol: str, window: SpikeWindow, evaluation: WindowEvaluation) -> _CooldownKey:
         if not window.cooldown_per_direction:
-            return (symbol, window.name)
+            return (symbol, window.kind, window.name)
         # 走到 ALERT 的判定一定带涨跌幅；方向与提醒的 direction 同一口径。
         assert evaluation.change_percent is not None
-        return (symbol, window.name, "surge" if evaluation.change_percent > 0 else "drop")
+        return (symbol, window.kind, window.name, "surge" if evaluation.change_percent > 0 else "drop")
 
     def _after_short(
         self,
@@ -616,13 +644,13 @@ class AtrSpikeDetector:
         evaluation: WindowEvaluation,
         timestamp: datetime,
     ) -> tuple[float, bool] | None:
-        """短窗口在 block 时长内（含同一秒，短窗口先判）同方向报过时，返回这一秒价格相对那条提醒的涨跌幅（%，带符号）
-        与是否已顺方向再走远够步长；窗口没设步长或没有这样的提醒时为 None。"""
+        """同种类的短窗口在 block 时长内（含同一秒，短窗口先判）同方向报过时，返回这一秒价格相对那条提醒的涨跌幅
+        （%，带符号）与是否已顺方向再走远够步长；窗口没设步长或没有这样的提醒时为 None。"""
         step = window.after_short_step_percent
         if step is None or evaluation.change_percent is None:
             return None
         direction: Direction = "surge" if evaluation.change_percent > 0 else "drop"
-        previous = self._last_short.get((symbol, direction))
+        previous = self._last_short.get((symbol, window.kind, direction))
         if previous is None or timestamp - previous[0] >= block:
             return None
         change = (evaluation.price - previous[1]) / previous[1] * 100.0
@@ -647,7 +675,8 @@ class AtrSpikeDetector:
 
         def result(outcome: Outcome, atr: float | None = None) -> WindowEvaluation:
             return WindowEvaluation(
-                symbol, window.name, current.timestamp, outcome, current.price, not current.has_trades, atr
+                symbol, window.name, current.timestamp, outcome, current.price, not current.has_trades, atr,
+                kind=window.kind,
             )
 
         atr = atr_state.value if atr_state is not None else None
@@ -823,12 +852,12 @@ class AtrSpikeDetector:
             volume_24h_quote=state.volume_24h_quote,
             timestamp=timestamp,
             window=window.name,
-            kind=self.kind,
+            kind=window.kind,
             price_decimals=state.price_decimals,
             # 只带窗口实际判了的条件，没开的那一项即使顺手算出了取值也不写进提醒。
             prior_change_percent=evaluation.prior_change_percent if window.min_prior_move_percent is not None else None,
             prior_seconds=window.prior_seconds if window.min_prior_move_percent is not None else None,
             trade_burst_ratio=evaluation.trade_burst_ratio if window.min_trade_burst_ratio is not None else None,
             after_short_change_percent=after_short_change,
-            after_short_seconds=self._short_lookback if after_short_change is not None else None,
+            after_short_seconds=self._short_lookback.get(window.kind) if after_short_change is not None else None,
         )

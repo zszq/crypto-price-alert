@@ -62,6 +62,8 @@ if _SHORT:
 
 def instant_config():
     instant = load_config(ROOT / "config" / "default").instant
+    # 超短提醒的窗口后来并进了瞬时异动的检测器（研究报告第二十五节）：这里只对拍瞬时异动自己的窗口，关掉它们与共用冷却。
+    instant = instant.model_validate({**instant.model_dump(), "ultra": {"enabled": False}, "shared_cooldown_seconds": None})
     if AS_CONFIG:
         return instant
     short = instant.short_window.model_validate({**instant.short_window.model_dump(), **SELECTED})

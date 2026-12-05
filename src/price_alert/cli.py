@@ -46,7 +46,7 @@ from price_alert.detectors.reversal.replay import plan_reversal_replay, render_r
 from price_alert.detectors.reversal.rule import CANDLE_INTERVAL as REVERSAL_INTERVAL
 from price_alert.detectors.reversal.simulate import simulate_reversal
 from price_alert.detectors.spike.alerts import NAMES as SPIKE_NAMES
-from price_alert.detectors.spike.config import AtrSpikeConfig
+from price_alert.detectors.spike.config import AtrSpikeConfig, InstantConfig
 from price_alert.detectors.spike.replay import plan_replay, render_replay, run_replay
 from price_alert.detectors.spike.simulate import simulate_spike
 from price_alert.detectors.spike.streak import describe_streak_rule
@@ -87,8 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("check-config", "校验配置文件"),
         ("simulate", "使用合成行情验证各类提醒"),
         ("replay", "用历史成交回放某个合约的短时异动提醒，逐秒解释为什么提醒或没有提醒"),
-        ("instant-replay", "用历史成交回放某个合约的瞬时异动提醒，逐秒解释为什么提醒或没有提醒"),
-        ("ultra-replay", "用历史成交回放某个合约的超短提醒，逐秒解释为什么提醒或没有提醒"),
+        ("instant-replay", "用历史成交回放某个合约的瞬时异动与超短提醒，逐秒解释为什么提醒或没有提醒"),
         ("trend-replay", "用历史 1 分钟 K 线回放某个合约的趋势提醒，逐根解释判定结果"),
         ("launch-replay", "用历史 1 分钟 K 线回放某个合约的放量启动提醒，逐分钟解释判定结果"),
         ("dormant-replay", "用历史 1 分钟 K 线回放某个合约的冷门启动提醒，逐分钟解释判定结果"),
@@ -97,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         command = commands.add_parser(name, help=help_text)
         command.add_argument("--config", default="config/default", help="配置文件，或目录（合并其中全部 .yaml）")
-    for name in ("replay", "instant-replay", "ultra-replay"):
+    for name in ("replay", "instant-replay"):
         _add_replay_arguments(
             commands.choices[name],
             f"默认开始后 {DEFAULT_REPLAY_MINUTES} 分钟",
@@ -141,7 +140,7 @@ def expected_simulated_alerts(config: AppConfig) -> int:
 
 
 async def simulate(config: AppConfig) -> int:
-    """为瞬时异动、超短提醒、短时异动每个启用的观察窗口和每个趋势周期、放量方向、冷门启动参数组、反弹回落各跑一遍合成行情，
+    """为瞬时异动（含超短提醒）、短时异动每个启用的观察窗口和每个趋势周期、放量方向、冷门启动参数组、反弹回落各跑一遍合成行情，
     返回提醒总数；正常时等于 expected_simulated_alerts。"""
     notifier = ConsoleNotifier(beep=False, colors=config.alerts.console_colors)
     alert_count = 0
@@ -182,8 +181,8 @@ async def preview_sounds() -> None:
 
 
 def replay(config: AppConfig, args: argparse.Namespace, spike: AtrSpikeConfig) -> None:
-    """replay 回放短时异动（spike 段），instant-replay 回放瞬时异动（instant 段），
-    ultra-replay 回放超短提醒（ultra 段）；三者判定代码相同、参数不同。"""
+    """replay 回放短时异动（spike 段），instant-replay 回放瞬时异动（instant 段，
+    开了 instant.ultra 时含超短提醒的窗口）；两者判定代码相同、参数不同。"""
     plan = _plan_or_exit(
         args,
         timedelta(minutes=DEFAULT_REPLAY_MINUTES),
@@ -329,12 +328,19 @@ def main() -> None:
             detector = build_detector(spike)
             name = SPIKE_NAMES[detector.kind]
             if not spike.enabled:
-                print(f"  {name}提醒：已关闭")
+                print(f"  {name}提醒：已关闭" + ("（含超短提醒）" if isinstance(spike, InstantConfig) else ""))
                 continue
+            # 瞬时异动的检测器里还有超短提醒的窗口，按窗口自己的种类称呼。
             for window in detector.windows:
-                print(f"  {name}·{describe_rule(window)}")
+                print(f"  {SPIKE_NAMES[window.kind]}·{describe_rule(window)}")
             if detector.streak_rule is not None:
                 print(f"  {name}·{describe_streak_rule(detector.streak_rule)}")
+            if isinstance(spike, InstantConfig):
+                if not spike.ultra.enabled:
+                    print("  超短提醒：已关闭")
+                if spike.shared_cooldown_seconds is not None:
+                    print(f"  {name}·各窗口共用冷却 {spike.shared_cooldown_seconds} 秒"
+                          "（任一窗口报出后同合约同方向都不报，急涨、急跌分开算）")
         if config.trend.enabled:
             for rule in config.trend.rules():
                 print(f"  {describe_trend_rule(rule)}")
@@ -376,9 +382,9 @@ def main() -> None:
         produced = asyncio.run(simulate(config))
         if produced != expected:
             raise SystemExit(
-                f"模拟应产生 {expected} 条提醒（瞬时异动、超短提醒、短时异动每个窗口，"
+                f"模拟应产生 {expected} 条提醒（瞬时异动（含超短提醒）、短时异动每个窗口，"
                 f"每个趋势周期、每个放量方向、冷门启动、反弹回落各一条），实际 {produced} 条，"
-                "请检查 instant、ultra、spike、trend、launch、dormant 与 reversal 配置"
+                "请检查 instant、spike、trend、launch、dormant 与 reversal 配置"
             )
         return
     if args.command == "replay":
@@ -386,9 +392,6 @@ def main() -> None:
         return
     if args.command == "instant-replay":
         replay(config, args, config.instant)
-        return
-    if args.command == "ultra-replay":
-        replay(config, args, config.ultra)
         return
     if args.command == "trend-replay":
         trend_replay(config, args)

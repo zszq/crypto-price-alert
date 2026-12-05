@@ -27,7 +27,7 @@ from sim import Simulator, load, row_count
 from ultra11 import COOLDOWN, LONG, LONG_ATR_PCT, LONG_PARAMS, SHORT, TRADES, chunks10
 from ultra13 import ShortIndex, gate
 
-from price_alert.assembly import build_detector
+from price_alert.assembly import build_detector, build_windows
 from price_alert.common.models import Candle, PriceTick
 from price_alert.config import load_config
 
@@ -50,7 +50,7 @@ ENGINE = [(SHORT, SHORT_PARAMS, SHORT_ATR_PCT, "short"), (LONG, LONG_PARAMS, LON
 
 
 def ultra_config():
-    ultra = load_config(ROOT / "config" / "default").ultra
+    ultra = load_config(ROOT / "config" / "default").instant.ultra
     if SHORT_ONLY:
         ultra = ultra.model_validate({**ultra.model_dump(), "long_window": {"enabled": False}})
     if AS_CONFIG:
@@ -71,7 +71,15 @@ def detector_alerts(key: str) -> set[tuple[int, int, str]]:
     prev = load_klines(symbol, previous_month(month))
     prev = prev[prev[:, 0] >= start - EXTRA_WARM * 60] if len(prev) else prev
     candles = [Candle(datetime.fromtimestamp(r[0], UTC), r[5], r[3], r[4], r[2]) for r in prev]
-    detector = build_detector(ultra_config(), streak=False)
+    # 超短提醒后来并进了瞬时异动的检测器（研究报告第二十五节）：这里只取它的窗口、不共用冷却，补齐上限按超短窗口自己的；
+    # YAML 里超短窗口的冷却后来改成分方向，--as-config 时引擎仍按不分方向算，会有少量差异。
+    # 合成后的检测器整体对拍见 move_accuracy.md 第二十五节。
+    instant = load_config(ROOT / "config" / "default").instant
+    instant = instant.model_validate(
+        {**instant.model_dump(), "ultra": ultra_config().model_dump(), "shared_cooldown_seconds": None}
+    )
+    windows = [window for window in build_windows(instant) if window.kind == "ultra"]
+    detector = build_detector(instant, windows=windows, streak=False)
     detector.add_symbol(symbol, candles, 1e9)
     t, price, size = load_trades(symbol, month)
     out = set()
