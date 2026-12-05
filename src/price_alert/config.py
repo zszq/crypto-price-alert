@@ -22,8 +22,7 @@ class AppConfig(BaseModel):
 
     gate: GateConfig = Field(default_factory=GateConfig)
     # 各种提醒相互独立，模型定义在各自的检测器子包内；删除某种提醒时只需去掉对应一项。
-    # 瞬时异动与短时异动共用同一套检测器代码（spike 子包），只是参数不同；
-    # 超短提醒的窗口跑在瞬时异动的检测器里（instant.ultra）。
+    # 瞬时异动与短时异动共用同一套检测器代码（spike 子包），只是参数不同。
     instant: InstantConfig = Field(default_factory=InstantConfig)
     spike: SpikeConfig = Field(default_factory=SpikeConfig)
     trend: TrendConfig = Field(default_factory=TrendConfig)

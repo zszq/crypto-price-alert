@@ -87,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("check-config", "校验配置文件"),
         ("simulate", "使用合成行情验证各类提醒"),
         ("replay", "用历史成交回放某个合约的短时异动提醒，逐秒解释为什么提醒或没有提醒"),
-        ("instant-replay", "用历史成交回放某个合约的瞬时异动与超短提醒，逐秒解释为什么提醒或没有提醒"),
+        ("instant-replay", "用历史成交回放某个合约的瞬时异动提醒，逐秒解释为什么提醒或没有提醒"),
         ("trend-replay", "用历史 1 分钟 K 线回放某个合约的趋势提醒，逐根解释判定结果"),
         ("launch-replay", "用历史 1 分钟 K 线回放某个合约的放量启动提醒，逐分钟解释判定结果"),
         ("dormant-replay", "用历史 1 分钟 K 线回放某个合约的冷门启动提醒，逐分钟解释判定结果"),
@@ -140,7 +140,7 @@ def expected_simulated_alerts(config: AppConfig) -> int:
 
 
 async def simulate(config: AppConfig) -> int:
-    """为瞬时异动（含超短提醒）、短时异动每个启用的观察窗口和每个趋势周期、放量方向、冷门启动参数组、反弹回落各跑一遍合成行情，
+    """为瞬时异动、短时异动每个启用的观察窗口和每个趋势周期、放量方向、冷门启动参数组、反弹回落各跑一遍合成行情，
     返回提醒总数；正常时等于 expected_simulated_alerts。"""
     notifier = ConsoleNotifier(beep=False, colors=config.alerts.console_colors)
     alert_count = 0
@@ -181,8 +181,7 @@ async def preview_sounds() -> None:
 
 
 def replay(config: AppConfig, args: argparse.Namespace, spike: AtrSpikeConfig) -> None:
-    """replay 回放短时异动（spike 段），instant-replay 回放瞬时异动（instant 段，
-    开了 instant.ultra 时含超短提醒的窗口）；两者判定代码相同、参数不同。"""
+    """replay 回放短时异动（spike 段），instant-replay 回放瞬时异动（instant 段）；两者判定代码相同、参数不同。"""
     plan = _plan_or_exit(
         args,
         timedelta(minutes=DEFAULT_REPLAY_MINUTES),
@@ -328,16 +327,19 @@ def main() -> None:
             detector = build_detector(spike)
             name = SPIKE_NAMES[detector.kind]
             if not spike.enabled:
-                print(f"  {name}提醒：已关闭" + ("（含超短提醒）" if isinstance(spike, InstantConfig) else ""))
+                print(f"  {name}提醒：已关闭")
                 continue
-            # 瞬时异动的检测器里还有超短提醒的窗口，按窗口自己的种类称呼。
             for window in detector.windows:
-                print(f"  {SPIKE_NAMES[window.kind]}·{describe_rule(window)}")
+                print(f"  {name}·{describe_rule(window)}")
+            if isinstance(spike, InstantConfig):
+                # 三个窗口各自可关，关掉的也列出来，免得以为漏配了。
+                closed = [label for label, window in (("短窗口", spike.short_window), ("中窗口", spike.medium_window),
+                                                      ("长窗口", spike.long_window)) if not window.enabled]
+                if closed:
+                    print(f"  {name}·{'、'.join(closed)}：已关闭")
             if detector.streak_rule is not None:
                 print(f"  {name}·{describe_streak_rule(detector.streak_rule)}")
             if isinstance(spike, InstantConfig):
-                if not spike.ultra.enabled:
-                    print("  超短提醒：已关闭")
                 if spike.shared_cooldown_seconds is not None:
                     print(f"  {name}·各窗口共用冷却 {spike.shared_cooldown_seconds} 秒"
                           "（任一窗口报出后同合约同方向都不报，急涨、急跌分开算）")
@@ -382,7 +384,7 @@ def main() -> None:
         produced = asyncio.run(simulate(config))
         if produced != expected:
             raise SystemExit(
-                f"模拟应产生 {expected} 条提醒（瞬时异动（含超短提醒）、短时异动每个窗口，"
+                f"模拟应产生 {expected} 条提醒（瞬时异动、短时异动每个窗口，"
                 f"每个趋势周期、每个放量方向、冷门启动、反弹回落各一条），实际 {produced} 条，"
                 "请检查 instant、spike、trend、launch、dormant 与 reversal 配置"
             )

@@ -30,12 +30,13 @@ from price_alert.config import load_config
 
 ROOT = Path(__file__).resolve().parents[2]
 VARIANT = "L5F5"
+# 引擎不判 ATR 占比、冷却不分方向：后来 YAML 里加的这两项要显式关掉，否则检测器与引擎口径不同。
 SELECTED = dict(lookback_seconds=5, min_change_percent=1.6, trigger_atr_multiple=1.0, confirmation_seconds=1,
-                min_window_trades=15, cooldown_seconds=30)
+                min_window_trades=15, cooldown_seconds=30, min_atr_percent=None, cooldown_per_direction=False)
 ENGINE = Params(1.6, 1.0, 1, 15, 30.0, 0)
 SLOW_VARIANT = "L30F5"
 SLOW = dict(enabled=True, lookback_seconds=30, min_change_percent=2.5, trigger_atr_multiple=1.5, confirmation_seconds=2,
-            min_window_trades=15, cooldown_seconds=30)
+            min_window_trades=15, cooldown_seconds=30, min_atr_percent=None, cooldown_per_direction=False)
 ENGINE_SLOW = Params(2.5, 1.5, 2, 15, 30.0, 0)
 WITH_SLOW = any(a == "--slow" or a.startswith("--slow=") for a in sys.argv)
 # --slow=窗口,涨跌幅,ATR,确认@引擎变体：换掉默认慢窗口（例如 30,3.0,1.0,2@L30F30；
@@ -62,13 +63,16 @@ if _SHORT:
 
 def instant_config():
     instant = load_config(ROOT / "config" / "default").instant
-    # 超短提醒的窗口后来并进了瞬时异动的检测器（研究报告第二十五节）：这里只对拍瞬时异动自己的窗口，关掉它们与共用冷却。
-    instant = instant.model_validate({**instant.model_dump(), "ultra": {"enabled": False}, "shared_cooldown_seconds": None})
+    # 瞬时异动后来改成短、中、长三个窗口并共用冷却（研究报告第二十五节）：这一轮只有短窗口加可选的第二窗口，
+    # 关掉中窗口与共用冷却；--as-config 只对拍短窗口。
+    instant = instant.model_validate(
+        {**instant.model_dump(), "medium_window": {"enabled": False}, "shared_cooldown_seconds": None}
+    )
     if AS_CONFIG:
-        return instant
+        return instant.model_validate({**instant.model_dump(), "long_window": {"enabled": False}})
     short = instant.short_window.model_validate({**instant.short_window.model_dump(), **SELECTED})
     if WITH_SLOW:
-        # LongWindowConfig 现在要求窗口与冷却 ≥ 60 秒，30 秒慢窗口过不了校验；对拍只验证检测器判定与引擎一致，跳过这一项
+        # 早先长窗口要求窗口与冷却 ≥ 60 秒，30 秒慢窗口过不了校验；对拍只验证检测器判定与引擎一致，跳过校验
         long = instant.long_window.model_copy(update=SLOW)
     else:
         long = instant.long_window.model_validate({**instant.long_window.model_dump(), "enabled": False})

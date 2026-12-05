@@ -40,10 +40,10 @@ def test_noise_protection_defaults_are_enabled():
     config = AppConfig()
 
     short = config.instant.short_window
-    assert short.trigger_atr_multiple == 1.5
-    assert short.min_change_percent == 1.0
-    assert short.confirmation_seconds == 3
-    assert short.cooldown_seconds == 30
+    assert short.trigger_atr_multiple == 1.0
+    assert short.min_change_percent == 3.0
+    assert short.min_atr_percent == 1.3
+    assert short.cooldown_seconds == 180
 
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config" / "default"
@@ -121,108 +121,93 @@ def test_launch_f1_yaml_runs_both_launch_directions_on_its_own_file(monkeypatch)
     assert config.alerts.jsonl_path not in others
 
 
-def test_default_instant_is_single_30s_window_with_per_direction_cooldown(monkeypatch):
-    # 研究第十四、十六轮：日常监控的瞬时异动只留 30 秒窗口，冷却 180 秒、急涨急跌分开算，
-    # 并且确实传到了检测器上（代码默认不分方向）；检测器里另外两个窗口是超短提醒的。
+# 研究选定的三个窗口（研究报告第十六、十一、十轮）：长度、ATR 倍数、涨跌幅、确认、笔数、冷却、ATR 占比。
+INSTANT_SHORT = (30, 1.0, 3.0, 1, 15, 180, 1.3)
+INSTANT_MEDIUM = (60, 1.0, 4.0, 2, 30, 60, 1.6)
+INSTANT_LONG = (180, 1.8, 2.0, 1, 30, 180, 2.0)
+
+
+def _window_fields(window) -> tuple:
+    return (
+        window.lookback_seconds,
+        window.trigger_atr_multiple,
+        window.min_change_percent,
+        window.confirmation_seconds,
+        window.min_window_trades,
+        window.cooldown_seconds,
+        window.min_atr_percent,
+    )
+
+
+def test_instant_code_defaults_are_the_research_choice():
+    # 代码默认值就是研究选定的方案：只写 instant: {enabled: true} 也跑三个窗口、冷却分方向、共用 180 秒。
+    instant = AppConfig().instant
+
+    windows = build_windows(instant)
+    assert [window.name for window in windows] == ["short", "medium", "long"]
+    assert [_window_fields(window) for window in windows] == [INSTANT_SHORT, INSTANT_MEDIUM, INSTANT_LONG]
+    assert all(window.cooldown_per_direction for window in windows)
+    assert instant.shared_cooldown_seconds == 180
+    assert instant.min_volume_24h_quote == 5_000_000
+    # 只写某个窗口的部分键时，其余取这个窗口自己的默认值，不沿用别的窗口。
+    partial = AppConfig.model_validate({"instant": {"long_window": {"min_window_trades": 50}}}).instant.long_window
+    assert (partial.trigger_atr_multiple, partial.min_atr_percent, partial.cooldown_seconds) == (1.8, 2.0, 180)
+
+
+def test_default_yaml_instant_equals_code_defaults_and_reaches_the_detector(monkeypatch):
     monkeypatch.delenv("PRICE_ALERT_WEBHOOK_URL", raising=False)
 
     config = load_config(DEFAULT_CONFIG)
 
-    assert not AppConfig().instant.short_window.cooldown_per_direction
-    (entry,) = [entry for entry in build_detectors(config) if entry.name == "瞬时异动"]
-    (window,) = [window for window in entry.detector.windows if window.kind == "instant"]
-    assert (
-        window.lookback_seconds,
-        window.min_change_percent,
-        window.trigger_atr_multiple,
-        window.confirmation_seconds,
-        window.min_window_trades,
-        window.min_atr_percent,
-        window.cooldown_seconds,
-        window.cooldown_per_direction,
-    ) == (30, 3.0, 1.0, 1, 15, 1.3, 180, True)
+    # 日常监控就是研究选定的方案，与代码默认值一致；写全了取值，是为了看配置文件就知道在跑什么。
+    assert config.instant.model_dump() == AppConfig().instant.model_dump()
+    entries = {entry.name: entry for entry in build_detectors(config)}
+    detector = entries["瞬时异动"].detector
+    assert [_window_fields(window) for window in detector.windows] == [INSTANT_SHORT, INSTANT_MEDIUM, INSTANT_LONG]
+    assert all(window.cooldown_per_direction for window in detector.windows)
+    assert detector._shared_cooldown == timedelta(seconds=180)
+    assert entries["瞬时异动"].volume.minimum == 5_000_000
+    # 连续提醒的间隔跟着两个冷却中较长的走。
+    assert detector.streak_rule is not None and detector.streak_rule.max_gap_seconds == 180 + 30
+    # 单独的放量实例关了瞬时异动。
+    config_dir = DEFAULT_CONFIG.parent
+    for name in ("launch-trade.yaml", "launch-f1.yaml"):
+        assert "瞬时异动" not in [entry.name for entry in build_detectors(load_config(config_dir / name))]
 
 
-ULTRA_SHORT = (60, 1.0, 4.0, 2, 30, 60, 1.6)
-ULTRA_LONG = (180, 1.8, 2.0, 1, 30, 180, 2.0)
-
-
-def _ultra_windows(config: AppConfig) -> tuple[tuple, tuple]:
-    def fields(window) -> tuple:
-        return (
-            window.lookback_seconds,
-            window.trigger_atr_multiple,
-            window.min_change_percent,
-            window.confirmation_seconds,
-            window.min_window_trades,
-            window.cooldown_seconds,
-            window.min_atr_percent,
-        )
-
-    return fields(config.instant.ultra.short_window), fields(config.instant.ultra.long_window)
-
-
-def test_ultra_defaults_are_research_choice_and_off():
-    # 代码默认关闭：只开放量等单文件配置开着瞬时异动时，不能多出超短提醒的窗口；也不共用冷却。
-    config = AppConfig()
-
-    assert not config.instant.ultra.enabled
-    assert config.instant.shared_cooldown_seconds is None
-    assert [window.kind for window in build_windows(config.instant)] == ["instant", "instant"]
-    # 1 分钟窗口来自研究第十一轮、3 分钟窗口来自第十轮；长窗口冷却不填写时跟随窗口长度。
-    assert _ultra_windows(config) == (ULTRA_SHORT, ULTRA_LONG)
-    assert config.instant.ultra.long_window.enabled
-    # 只写长窗口的部分键时，其余取超短提醒自己的默认值，不沿用瞬时异动的长窗口默认值。
-    partial = AppConfig.model_validate({"instant": {"ultra": {"long_window": {"min_window_trades": 50}}}})
-    ultra_long = partial.instant.ultra.long_window
-    assert (ultra_long.trigger_atr_multiple, ultra_long.min_atr_percent) == (1.8, 2.0)
-    # 开启后超短提醒的窗口排在瞬时异动的窗口之后，同一个检测器，不再单独建一个。
-    enabled = AppConfig.model_validate({"instant": {"ultra": {"enabled": True}}})
-    names = [entry.name for entry in build_detectors(enabled)]
-    assert names[:2] == ["瞬时异动", "短时异动"] and "超短提醒" not in names
-    assert [window.key for window in build_windows(enabled.instant)] == [
-        ("instant", "short"), ("instant", "long"), ("ultra", "short"), ("ultra", "long")
-    ]
-
-
-def test_ultra_windows_must_be_ordered_and_old_section_is_rejected():
-    with pytest.raises(ValidationError, match="long_window.lookback_seconds"):
-        AppConfig.model_validate({"instant": {"ultra": {"long_window": {"lookback_seconds": 60}}}})
-    # 关掉长窗口时不比长短。
-    AppConfig.model_validate({"instant": {"ultra": {"long_window": {"enabled": False, "lookback_seconds": 60}}}})
-    # 超短提醒已并进 instant 段，原来的顶层 ultra 段与写在 ultra 下的合约池、ATR 参数都会被拒绝，不会悄悄失效。
-    with pytest.raises(ValidationError, match="ultra"):
-        AppConfig.model_validate({"ultra": {"enabled": True}})
-    with pytest.raises(ValidationError, match="min_volume_24h_quote"):
-        AppConfig.model_validate({"instant": {"ultra": {"min_volume_24h_quote": 5_000_000}}})
+def test_instant_windows_switch_independently_and_must_be_ordered():
+    with pytest.raises(ValidationError, match="medium_window.lookback_seconds 必须大于 short_window.lookback_seconds"):
+        AppConfig.model_validate({"instant": {"medium_window": {"lookback_seconds": 30}}})
+    with pytest.raises(ValidationError, match="long_window.lookback_seconds 必须大于 medium_window.lookback_seconds"):
+        AppConfig.model_validate({"instant": {"long_window": {"lookback_seconds": 60}}})
+    # 只比开着的窗口：关掉中窗口后长窗口只需长过短窗口。
+    AppConfig.model_validate(
+        {"instant": {"medium_window": {"enabled": False}, "long_window": {"lookback_seconds": 60}}}
+    )
+    # 三个都关等于整个关掉，要用 enabled: false 表达。
+    closed = {f"{name}_window": {"enabled": False} for name in ("short", "medium", "long")}
+    with pytest.raises(ValidationError, match="至少要开一个窗口"):
+        AppConfig.model_validate({"instant": closed})
+    assert not AppConfig.model_validate({"instant": closed | {"enabled": False}}).instant.enabled
     with pytest.raises(ValidationError, match="shared_cooldown_seconds"):
         AppConfig.model_validate({"instant": {"shared_cooldown_seconds": 0}})
 
 
-def test_default_config_runs_ultra_inside_instant_with_shared_cooldown(monkeypatch):
-    monkeypatch.delenv("PRICE_ALERT_WEBHOOK_URL", raising=False)
-
-    config = load_config(DEFAULT_CONFIG)
-
-    entries = {entry.name: entry for entry in build_detectors(config)}
-    assert "超短提醒" not in entries
-    detector = entries["瞬时异动"].detector
-    # 研究报告第二十五节：瞬时 30 秒窗口在前，超短 1 分钟、3 分钟窗口在后，全部冷却按方向分开，另有 180 秒共用冷却。
-    assert [window.key for window in detector.windows] == [("instant", "short"), ("ultra", "short"), ("ultra", "long")]
-    assert all(window.cooldown_per_direction for window in detector.windows)
-    assert detector._shared_cooldown == timedelta(seconds=180)
-    assert entries["瞬时异动"].volume.minimum == 5_000_000
-    assert _ultra_windows(config) == (ULTRA_SHORT, ULTRA_LONG)
-    # 连续提醒的间隔跟着两个冷却中较长的走。
-    assert detector.streak_rule is not None and detector.streak_rule.max_gap_seconds == 180 + 30
-    # 日常监控开着「1 分钟同向报过后 3 分钟窗口再走远 2% 才报」，并且确实传到了检测器的长窗口上（代码默认不拦）。
-    assert AppConfig().instant.ultra.long_window.after_short_step_percent is None
-    assert config.instant.ultra.long_window.after_short_step_percent == 2.0
-    assert detector.windows[2].after_short_step_percent == 2.0
-    # 单独的放量实例关了瞬时异动，也就不会多出超短提醒的窗口。
-    config_dir = DEFAULT_CONFIG.parent
-    for name in ("launch-trade.yaml", "launch-f1.yaml"):
-        assert "瞬时异动" not in [entry.name for entry in build_detectors(load_config(config_dir / name))]
+@pytest.mark.parametrize(
+    "legacy",
+    [
+        # 超短提醒并进瞬时异动后的旧写法：顶层 ultra 段、instant.ultra 子段、写在 instant 下的连续提醒、
+        # 已删掉的「再走远 2%」。直接报错，免得以为改了参数其实没生效。
+        {"ultra": {"enabled": True}},
+        {"instant": {"ultra": {"enabled": True}}},
+        {"instant": {"streak": {"enabled": False}}},
+        {"instant": {"long_window": {"after_short_step_percent": 2.0}}},
+    ],
+)
+def test_legacy_instant_keys_are_rejected(legacy):
+    with pytest.raises(ValidationError) as caught:
+        AppConfig.model_validate(legacy)
+    assert [error["type"] for error in caught.value.errors()] == ["extra_forbidden"]
 
 
 def test_spike_can_be_disabled_but_not_every_detector():
@@ -258,17 +243,16 @@ def test_rejects_confirmation_longer_than_lookback():
 
 
 def test_long_window_accepts_short_second_window_but_not_below_lower_bound():
-    # 5 秒短窗口配 30 秒第二窗口是实际在用的取值；冷却未填写时跟随窗口长度。
-    config = AppConfig.model_validate(
-        {"instant": {"short_window": {"lookback_seconds": 5, "confirmation_seconds": 1},
-                     "long_window": {"lookback_seconds": 30}}}
-    )
+    # 5 秒短窗口配 30 秒第二窗口也是合法的取值；冷却未填写时跟随窗口长度。
+    base = {"short_window": {"lookback_seconds": 5, "confirmation_seconds": 1}, "medium_window": {"enabled": False}}
+    config = AppConfig.model_validate({"instant": base | {"long_window": {"lookback_seconds": 30}}})
     assert config.instant.long_window.cooldown_seconds == 30
 
     # 匹配下限的报错文字：只匹配字段名，其他原因的报错也会被误判为通过。
     with pytest.raises(ValidationError, match="greater than or equal to 10"):
-        AppConfig.model_validate({"instant": {"short_window": {"lookback_seconds": 5, "confirmation_seconds": 1},
-                                              "long_window": {"lookback_seconds": 9, "confirmation_seconds": 1}}})
+        AppConfig.model_validate(
+            {"instant": base | {"long_window": {"lookback_seconds": 9, "confirmation_seconds": 1}}}
+        )
 
 
 def test_atr_age_default_follows_candle_interval_but_explicit_value_is_validated():
@@ -346,15 +330,18 @@ def test_rejects_unknown_long_window_keys():
 
 
 def test_streak_defaults_and_validation():
-    streak = AppConfig().instant.streak
+    streak = AppConfig().instant.short_window.streak
     assert (streak.enabled, streak.min_alerts, streak.gap_tolerance_seconds) == (True, 3, 30)
 
     # 连续提醒不能反过来卡住原有参数：调大短窗口冷却仍然是合法配置。
     AppConfig.model_validate({"instant": {"short_window": {"cooldown_seconds": 600}}})
     with pytest.raises(ValidationError):
-        AppConfig.model_validate({"instant": {"streak": {"min_alerts": 1}}})
+        AppConfig.model_validate({"instant": {"short_window": {"streak": {"min_alerts": 1}}}})
     with pytest.raises(ValidationError):
-        AppConfig.model_validate({"instant": {"streak": {"gap_tolerance_seconds": 0}}})
+        AppConfig.model_validate({"instant": {"short_window": {"streak": {"gap_tolerance_seconds": 0}}}})
+    # 连续提醒只串短窗口，中、长窗口没有这个键。
+    with pytest.raises(ValidationError, match="streak"):
+        AppConfig.model_validate({"instant": {"medium_window": {"streak": {"enabled": False}}}})
     # 连续提醒只属于瞬时异动，短时异动段没有这个键。
     with pytest.raises(ValidationError, match="streak"):
         AppConfig.model_validate({"spike": {"streak": {"enabled": False}}})
@@ -363,7 +350,7 @@ def test_streak_defaults_and_validation():
 def test_spike_gates_default_off_and_validate_ranges():
     # 瞬时异动代码默认不判两个附加条件；短时异动代码默认两个窗口都开。
     config = AppConfig()
-    for window in (config.instant.short_window, config.instant.long_window):
+    for window in (config.instant.short_window, config.instant.medium_window, config.instant.long_window):
         assert (window.min_prior_move_percent, window.min_trade_burst_ratio, window.prior_seconds) == (None, None, 300)
     for window in (config.spike.short_window, config.spike.long_window):
         assert (window.min_prior_move_percent, window.min_trade_burst_ratio, window.prior_seconds) == (2.0, 4.0, 300)
@@ -373,11 +360,14 @@ def test_spike_gates_default_off_and_validate_ranges():
     # 倍数理论上限是 60（全部成交都落在最近 1 分钟），门槛不小于它就永远不会提醒。
     with pytest.raises(ValidationError, match="min_trade_burst_ratio"):
         AppConfig.model_validate({"spike": {"long_window": {"min_trade_burst_ratio": 60}}})
-    # ATR 占比两段代码默认都不判，可在任一窗口打开，必须为正。
-    assert AppConfig().instant.short_window.min_atr_percent is None
+    # ATR 占比：瞬时异动三个窗口代码默认都判（研究选定），短时异动不判；可以填 null 关掉，必须为正。
+    assert [w.min_atr_percent for w in (config.instant.short_window, config.instant.medium_window,
+                                         config.instant.long_window)] == [1.3, 1.6, 2.0]
     assert AppConfig().spike.long_window.min_atr_percent is None
     gated_atr = AppConfig.model_validate({"instant": {"long_window": {"min_atr_percent": 0.9}}})
     assert gated_atr.instant.long_window.min_atr_percent == 0.9
+    ungated = AppConfig.model_validate({"instant": {"short_window": {"min_atr_percent": None}}})
+    assert ungated.instant.short_window.min_atr_percent is None
     with pytest.raises(ValidationError, match="min_atr_percent"):
         AppConfig.model_validate({"instant": {"short_window": {"min_atr_percent": 0}}})
     with pytest.raises(ValidationError, match="min_prior_move_percent"):

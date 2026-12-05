@@ -1,4 +1,4 @@
-"""瞬时异动（含超短提醒的窗口）、短时异动的历史成交回放（cli instant-replay / replay）。
+"""瞬时异动、短时异动的历史成交回放（cli instant-replay / replay）。
 
 用与实时监控完全相同的检测器逐秒重放一段行情，解释它为什么提醒或没有提醒。
 
@@ -23,13 +23,11 @@ from price_alert.detectors.spike.detector import BASELINE_TOLERANCE_SECONDS
 from price_alert.detectors.spike.streak import StreakAlert, StreakRule, describe_streak_rule
 from price_alert.detectors.spike.windows import (
     OUTCOME_LABELS,
+    WINDOW_LABELS,
     Outcome,
-    SpikeKind,
     SpikeWindow,
     WindowEvaluation,
-    WindowName,
     describe_rule,
-    window_label,
 )
 from price_alert.notify.notifier import format_alert
 
@@ -43,7 +41,6 @@ _NOTABLE_OUTCOMES = frozenset(
         Outcome.PRIOR_TREND,
         Outcome.NO_TRADE_BURST,
         Outcome.COOLDOWN,
-        Outcome.AFTER_SHORT,
         Outcome.ALERT,
     }
 )
@@ -61,13 +58,8 @@ class ReplayResult:
     streak_rule: StreakRule | None = None
     # 区间内最后一个有成交的秒，没有后续成交来结算、因而缺少判定时才有值。
     unsettled_second: datetime | None = None
-    # 回放的是哪一种提醒（瞬时异动 / 短时异动，含超短提醒的窗口时两种都列），输出标题用。
+    # 回放的是哪一种提醒（瞬时异动 / 短时异动），输出标题用。
     name: str = ""
-
-    @property
-    def mixed(self) -> bool:
-        """窗口有不止一种（瞬时异动与超短提醒）：两个「短窗口」要带上种类才分得清。"""
-        return len({window.kind for window in self.windows}) > 1
 
 
 def plan_replay(symbol: str, start: datetime, end: datetime, spike: AtrSpikeConfig) -> ReplayPlan:
@@ -129,7 +121,7 @@ def run_replay(spike: AtrSpikeConfig, plan: ReplayPlan, data: ReplayData) -> Rep
         price_decimals=data.price_decimals,
         unsettled_second=unsettled if unsettled is not None and in_range(unsettled) else None,
         streak_rule=detector.streak_rule,
-        name="、".join(dict.fromkeys(NAMES[window.kind] for window in detector.windows)),
+        name=NAMES[detector.kind],
     )
 
 
@@ -150,12 +142,8 @@ def _is_notable(evaluation: WindowEvaluation, window: SpikeWindow) -> bool:
     return evaluation.outcome is Outcome.FEW_TRADES and _closeness(evaluation, window) >= 1.0
 
 
-def _key(evaluation: WindowEvaluation) -> tuple[SpikeKind, WindowName]:
-    return (evaluation.kind, evaluation.window)
-
-
-def _format_row(evaluation: WindowEvaluation, window: SpikeWindow, decimals: int | None, mixed: bool = False) -> str:
-    parts = [beijing_time(evaluation.second, "%H:%M:%S"), window_label(window, mixed)]
+def _format_row(evaluation: WindowEvaluation, window: SpikeWindow, decimals: int | None) -> str:
+    parts = [beijing_time(evaluation.second, "%H:%M:%S"), WINDOW_LABELS[window.name]]
     parts.append(format_price(evaluation.price, decimals) + ("（补齐）" if evaluation.carried else ""))
     if evaluation.change_percent is not None and evaluation.baseline_price is not None:
         assert evaluation.move_atr is not None
@@ -184,9 +172,8 @@ def _window_summary(
     window: SpikeWindow,
     evaluations: Sequence[WindowEvaluation],
     decimals: int | None,
-    mixed: bool = False,
 ) -> list[str]:
-    label = window_label(window, mixed)
+    label = WINDOW_LABELS[window.name]
     if not evaluations:
         return [f"{label}：区间内没有可评估的秒（没有成交）"]
     counts = Counter(item.outcome for item in evaluations)
@@ -218,7 +205,7 @@ def render_replay(result: ReplayResult, show_all: bool = False) -> list[str]:
         f"{result.name}回放 {plan.symbol}：{beijing_time(plan.start)} ～ {beijing_time(plan.end)}（北京时间）",
         f"数据：预热 K 线 {result.warmup_candles} 根，成交 {result.trades_fed:,} 笔"
         f"（自 {beijing_time(plan.feed_start, '%H:%M:%S')} 起喂入，为最长窗口预留历史）",
-        *(describe_rule(window, result.mixed) for window in result.windows),
+        *(describe_rule(window) for window in result.windows),
         *([describe_streak_rule(result.streak_rule)] if result.streak_rule is not None else []),
         "说明：回放从空白冷却开始，也不含断线；实时进程当时若未运行、断线或处于冷却，结果会与回放不同。",
         "",
@@ -236,26 +223,22 @@ def render_replay(result: ReplayResult, show_all: bool = False) -> list[str]:
         )
     lines.append("")
 
-    by_window: dict[tuple[SpikeKind, WindowName], list[WindowEvaluation]] = {
-        window.key: [] for window in result.windows
-    }
+    by_window: dict[str, list[WindowEvaluation]] = {window.name: [] for window in result.windows}
     for evaluation in result.evaluations:
-        by_window[_key(evaluation)].append(evaluation)
+        by_window[evaluation.window].append(evaluation)
     lines.append("各窗口判定统计：")
     for window in result.windows:
-        lines.extend(
-            f"  {line}" for line in _window_summary(window, by_window[window.key], decimals, result.mixed)
-        )
+        lines.extend(f"  {line}" for line in _window_summary(window, by_window[window.name], decimals))
     lines.append("")
 
-    windows = {window.key: window for window in result.windows}
-    rows = [item for item in result.evaluations if show_all or _is_notable(item, windows[_key(item)])]
+    windows = {window.name: window for window in result.windows}
+    rows = [item for item in result.evaluations if show_all or _is_notable(item, windows[item.window])]
     if show_all:
         lines.append("逐秒判定：")
     elif rows:
         lines.append("门槛达标的秒（加 --all 查看每一秒）：")
     else:
         lines.append("没有任何一秒同时达到涨跌幅与 ATR 门槛（加 --all 查看每一秒）。")
-    lines.extend(f"  {_format_row(item, windows[_key(item)], decimals, result.mixed)}" for item in rows)
+    lines.extend(f"  {_format_row(item, windows[item.window], decimals)}" for item in rows)
     return lines
 

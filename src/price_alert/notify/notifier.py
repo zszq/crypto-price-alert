@@ -130,8 +130,8 @@ def colorize_alert(alert: Alert, text: str, enabled: bool = True) -> str:
         if alert.kind == "spike":
             label = f"[{alert.label}]"
             text = text.replace(label, f"{SPIKE_LABEL_COLOR}{label}{Style.RESET_ALL}{color}", 1)
-        if alert.window == "long":
-            # 只高亮长窗口，短窗口保持正文色。窗口字样带“秒”或“分钟”，按首次出现替换不会误伤。
+        if alert.window != "short":
+            # 只高亮中、长窗口，短窗口保持正文色。窗口字样带“秒”或“分钟”，按首次出现替换不会误伤。
             window = spike_alerts.format_window(alert)
             text = text.replace(window, f"{LONG_WINDOW_COLOR}{window}{Style.RESET_ALL}{color}", 1)
     return f"{color}{text}{Style.RESET_ALL}"

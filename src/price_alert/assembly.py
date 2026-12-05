@@ -21,11 +21,10 @@ from price_alert.detectors.reversal.detector import ReversalDetector
 from price_alert.detectors.reversal.rule import CANDLE_INTERVAL as REVERSAL_INTERVAL
 from price_alert.detectors.reversal.rule import ReversalRule
 from price_alert.detectors.spike.alerts import NAMES as SPIKE_NAMES
-from price_alert.detectors.spike.alerts import SpikeKind
-from price_alert.detectors.spike.config import AtrSpikeConfig, InstantConfig, WindowConfig
+from price_alert.detectors.spike.config import AtrSpikeConfig, InstantConfig
 from price_alert.detectors.spike.detector import AtrSpikeDetector
 from price_alert.detectors.spike.streak import StreakRule
-from price_alert.detectors.spike.windows import SpikeWindow, WindowEvaluation, WindowName
+from price_alert.detectors.spike.windows import SpikeWindow, WindowEvaluation
 from price_alert.detectors.trend.config import TrendConfig
 from price_alert.detectors.trend.detector import TrendDetector, TrendEvaluation
 from price_alert.detectors.trend.pattern import TrendRule
@@ -33,26 +32,12 @@ from price_alert.exchange.gate import GateRestClient, RateLimiter
 from price_alert.exchange.universe import VolumeRange
 
 
-def spike_kind(spike: AtrSpikeConfig) -> SpikeKind:
-    """配置段对应的提醒种类：instant 段是瞬时异动（它的 ultra 子段另算超短提醒），spike 段是短时异动。"""
-    return "instant" if isinstance(spike, InstantConfig) else "spike"
-
-
 def build_windows(spike: AtrSpikeConfig, cooldown_seconds: int | None = None) -> list[SpikeWindow]:
-    """按配置生成观察窗口，短窗口在前：同一秒两个窗口都提醒时，更紧迫的短窗口提醒排在前面。
+    """按配置生成启用的观察窗口，从短到长：同一秒几个窗口都提醒时，更紧迫的短窗口提醒排在前面，
+    共用冷却下同一秒同方向只报排在最前的，与研究报告第二十五节的回测同一顺序。
 
-    instant 段开了超短提醒时，超短提醒的两个窗口排在瞬时异动的窗口之后，同一个检测器一起判定：
-    共用冷却下同一秒同方向只报排在前面的，与研究报告第二十五节的回测同一顺序。
     cooldown_seconds 覆盖全部窗口的冷却，供 simulate 这类不需要冷却的场景使用。
     """
-    kind = spike_kind(spike)
-    configured: list[tuple[SpikeKind, WindowName, WindowConfig]] = [(kind, "short", spike.short_window)]
-    if spike.long_window.enabled:
-        configured.append((kind, "long", spike.long_window))
-    if isinstance(spike, InstantConfig) and spike.ultra.enabled:
-        configured.append(("ultra", "short", spike.ultra.short_window))
-        if spike.ultra.long_window.enabled:
-            configured.append(("ultra", "long", spike.ultra.long_window))
     return [
         SpikeWindow(
             name=name,
@@ -66,12 +51,9 @@ def build_windows(spike: AtrSpikeConfig, cooldown_seconds: int | None = None) ->
             min_prior_move_percent=window.min_prior_move_percent,
             min_trade_burst_ratio=window.min_trade_burst_ratio,
             min_atr_percent=window.min_atr_percent,
-            # 只有超短提醒的长窗口（UltraLongWindowConfig）有这一项，瞬时、短时异动的窗口没有、即不拦。
-            after_short_step_percent=getattr(window, "after_short_step_percent", None),
             cooldown_per_direction=window.cooldown_per_direction,
-            kind=kind,
         )
-        for kind, name, window in configured
+        for name, window in spike.windows()
     ]
 
 
@@ -83,28 +65,30 @@ def build_detector(
     observer: Callable[[WindowEvaluation], None] | None = None,
     streak: bool = True,
 ) -> AtrSpikeDetector:
-    """按瞬时异动（InstantConfig，含超短提醒的窗口）或短时异动（SpikeConfig）的参数组装；只有瞬时异动带连续提醒。
+    """按瞬时异动（InstantConfig）或短时异动（SpikeConfig）的参数组装；只有瞬时异动带连续提醒（串短窗口的提醒，
+    短窗口关闭时没有）。
 
     streak=False 不追加连续提醒，供 simulate 这类只验证单个窗口门槛的场景使用；
     给了 cooldown_seconds 时也不用共用冷却（simulate 关掉冷却，共用冷却同样不该拦）。
     """
-    shared = spike.shared_cooldown_seconds if isinstance(spike, InstantConfig) and cooldown_seconds is None else None
+    shared: int | None = None
+    rule: StreakRule | None = None
+    if isinstance(spike, InstantConfig):
+        shared = spike.shared_cooldown_seconds if cooldown_seconds is None else None
+        short = spike.short_window
+        if streak and short.enabled and short.streak.enabled:
+            # 相邻两条同向提醒至少隔一个冷却：共用冷却比短窗口自己的冷却长时，间隔按长的算，连续提醒才不会失效。
+            gap = max(short.cooldown_seconds, shared or 0) + short.streak.gap_tolerance_seconds
+            rule = StreakRule(short.streak.min_alerts, gap)
     return AtrSpikeDetector(
         atr_period=spike.atr_period,
         candle_interval_seconds=INTERVAL_SECONDS[spike.candle_interval],
         max_atr_age_seconds=spike.max_atr_age_seconds,
         windows=build_windows(spike, cooldown_seconds) if windows is None else windows,
         observer=observer,
-        streak=(
-            StreakRule(
-                spike.streak.min_alerts,
-                # 相邻两条同向提醒至少隔一个冷却：共用冷却比短窗口自己的冷却长时，间隔按长的算，连续提醒才不会失效。
-                max(spike.short_window.cooldown_seconds, shared or 0) + spike.streak.gap_tolerance_seconds,
-            )
-            if isinstance(spike, InstantConfig) and streak and spike.streak.enabled
-            else None
-        ),
+        streak=rule,
         shared_cooldown_seconds=shared,
+        kind="instant" if isinstance(spike, InstantConfig) else "spike",
     )
 
 
@@ -146,7 +130,7 @@ def spike_configs(config: AppConfig) -> tuple[AtrSpikeConfig, ...]:
 
 
 def build_detectors(config: AppConfig) -> list[MonitoredDetector]:
-    """实时监控运行的全部检测器，顺序固定为瞬时异动（含超短提醒的窗口）、短时异动、放量上涨、放量下跌、趋势、冷门启动、
+    """实时监控运行的全部检测器，顺序固定为瞬时异动、短时异动、放量上涨、放量下跌、趋势、冷门启动、
     反弹回落；关闭的检测器不创建，不多订阅、不多拉 K 线。"""
     detectors: list[MonitoredDetector] = []
     # 瞬时异动与短时异动是同一套检测器按两段参数各跑一个：合约池、冷却、秒级数据互不影响。

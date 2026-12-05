@@ -28,20 +28,24 @@ from price_alert.config import load_config
 
 ROOT = Path(__file__).resolve().parents[2]
 ATR_PCT = 1.3
+# 引擎冷却不分方向：后来 YAML 改成分方向，这里显式关掉。
 FAST = dict(lookback_seconds=10, min_change_percent=3.0, trigger_atr_multiple=1.0, confirmation_seconds=2,
-            min_window_trades=15, cooldown_seconds=30, min_atr_percent=ATR_PCT)
+            min_window_trades=15, cooldown_seconds=30, min_atr_percent=ATR_PCT, cooldown_per_direction=False)
 SLOW = dict(enabled=True, lookback_seconds=30, min_change_percent=4.0, trigger_atr_multiple=1.0, confirmation_seconds=1,
-            min_window_trades=15, cooldown_seconds=30, min_atr_percent=ATR_PCT)
+            min_window_trades=15, cooldown_seconds=30, min_atr_percent=ATR_PCT, cooldown_per_direction=False)
 ENGINE = [("L10F10", Params(3.0, 1.0, 2, 15, 30.0, 0), "short"), ("L30F30", Params(4.0, 1.0, 1, 15, 30.0, 0), "long")]
 AS_CONFIG = "--as-config" in sys.argv
 
 
 def instant_config():
     instant = load_config(ROOT / "config" / "default").instant
-    # 超短提醒的窗口后来并进了瞬时异动的检测器（研究报告第二十五节）：这里只对拍瞬时异动自己的窗口，关掉它们与共用冷却。
-    instant = instant.model_validate({**instant.model_dump(), "ultra": {"enabled": False}, "shared_cooldown_seconds": None})
+    # 瞬时异动后来改成短、中、长三个窗口并共用冷却（研究报告第二十五节）：这一轮只有短窗口加可选的第二窗口，
+    # 关掉中窗口与共用冷却；--as-config 只对拍短窗口。
+    instant = instant.model_validate(
+        {**instant.model_dump(), "medium_window": {"enabled": False}, "shared_cooldown_seconds": None}
+    )
     if AS_CONFIG:
-        return instant
+        return instant.model_validate({**instant.model_dump(), "long_window": {"enabled": False}})
     short = instant.short_window.model_validate({**instant.short_window.model_dump(), **FAST})
     long = instant.long_window.model_validate({**instant.long_window.model_dump(), **SLOW})
     return instant.model_validate({**instant.model_dump(), "short_window": short, "long_window": long})

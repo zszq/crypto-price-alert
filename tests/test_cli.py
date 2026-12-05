@@ -9,6 +9,61 @@ from price_alert.detectors.dormant.simulate import simulate_dormant
 from price_alert.detectors.launch.simulate import simulate_launch
 
 
+def _only_section(section: str, other: str, spike_config: dict) -> AppConfig:
+    # 关闭趋势与放量提醒，只验证观察窗口；趋势周期、放量启动由下面的用例单独覆盖。
+    return AppConfig.model_validate(
+        {
+            section: spike_config,
+            other: {"enabled": False},
+            "trend": {"enabled": False},
+            "launch": {"rise": {"enabled": False}},
+            "dormant": {"enabled": False},
+            "reversal": {"enabled": False},
+            "alerts": {"console_colors": False},
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("spike_config", "expected_alerts"),
+    [
+        ({}, 3),
+        ({"short_window": {"lookback_seconds": 45}}, 3),
+        ({"short_window": {"lookback_seconds": 5, "confirmation_seconds": 5, "min_window_trades": 100}}, 3),
+        (
+            {
+                "candle_interval": "5m",
+                "atr_period": 2,
+                "warmup_candles": 15,
+                "short_window": {"trigger_atr_multiple": 20},
+            },
+            3,
+        ),
+        (
+            {
+                "max_atr_age_seconds": 120,
+                "short_window": {"enabled": False},
+                "medium_window": {"enabled": False},
+                "long_window": {"lookback_seconds": 3600},
+            },
+            1,
+        ),
+        ({"long_window": {"lookback_seconds": 300, "min_window_trades": 1000, "trigger_atr_multiple": 20}}, 3),
+        ({"medium_window": {"enabled": False}, "shared_cooldown_seconds": None}, 2),
+    ],
+)
+def test_simulate_produces_one_alert_per_enabled_instant_window(spike_config, expected_alerts, capsys):
+    # 三个窗口都带 ATR 占比下限，合成行情要能满足它；每个窗口单独跑，共用冷却不影响模拟。
+    config = _only_section("instant", "spike", spike_config)
+
+    assert asyncio.run(cli.simulate(config)) == expected_alerts == cli.expected_simulated_alerts(config)
+    output = capsys.readouterr().out
+    # 三个窗口的提醒都是瞬时异动，正文里的窗口长度区分是哪个窗口报的。
+    assert output.count("[瞬时急涨]") == expected_alerts
+    if expected_alerts == 3:
+        assert "1分钟内价格上涨" in output
+
+
 @pytest.mark.parametrize(
     ("spike_config", "expected_alerts"),
     [
@@ -35,27 +90,13 @@ from price_alert.detectors.launch.simulate import simulate_launch
         ({"long_window": {"lookback_seconds": 300, "min_window_trades": 1000, "trigger_atr_multiple": 20}}, 2),
     ],
 )
-@pytest.mark.parametrize(
-    ("section", "other", "label"), [("instant", "spike", "瞬时急涨"), ("spike", "instant", "短时急涨")]
-)
-def test_simulate_produces_one_alert_per_enabled_window(section, other, label, spike_config, expected_alerts, capsys):
-    # 关闭趋势与放量提醒，只验证观察窗口；趋势周期、放量启动由下面的用例单独覆盖。
-    # 瞬时异动与短时异动同一套窗口参数，各用一次：短时异动开着附加条件，走另一种合成行情。
-    config = AppConfig.model_validate(
-        {
-            section: spike_config,
-            other: {"enabled": False},
-            "trend": {"enabled": False},
-            "launch": {"rise": {"enabled": False}},
-            "dormant": {"enabled": False},
-            "reversal": {"enabled": False},
-            "alerts": {"console_colors": False},
-        }
-    )
+def test_simulate_produces_one_alert_per_enabled_spike_window(spike_config, expected_alerts, capsys):
+    # 短时异动开着附加条件，走另一种合成行情。
+    config = _only_section("spike", "instant", spike_config)
 
     assert asyncio.run(cli.simulate(config)) == expected_alerts == cli.expected_simulated_alerts(config)
     output = capsys.readouterr().out
-    assert f"[{label}]" in output
+    assert "[短时急涨]" in output
     if expected_alerts == 2:
         assert "分钟内价格上涨" in output
 
@@ -79,8 +120,8 @@ def test_simulate_produces_one_alert_per_enabled_trend_period(periods, expected_
             "alerts": {"console_colors": False},
         }
     )
-    # 瞬时异动、短时异动各两个窗口。
-    windows = 4
+    # 瞬时异动三个窗口、短时异动两个窗口。
+    windows = 5
 
     assert asyncio.run(cli.simulate(config)) == windows + expected_trend_alerts
     assert cli.expected_simulated_alerts(config) == windows + expected_trend_alerts
@@ -198,33 +239,10 @@ def test_simulate_skips_windows_when_spike_is_disabled(capsys):
     assert "急涨]" not in capsys.readouterr().out
 
 
-def test_simulate_ultra_reports_one_alert_per_window_with_its_own_label(capsys):
-    # 超短提醒的两个窗口都带 ATR 占比下限，合成行情要能满足它；标签用自己的前缀。
-    # 瞬时异动只留一个窗口（关长窗口），共用冷却不影响模拟（每个窗口单独跑）。
-    config = AppConfig.model_validate(
-        {
-            "instant": {"long_window": {"enabled": False}, "ultra": {"enabled": True}, "shared_cooldown_seconds": 180},
-            "spike": {"enabled": False},
-            "trend": {"enabled": False},
-            "launch": {"rise": {"enabled": False}},
-            "dormant": {"enabled": False},
-            "reversal": {"enabled": False},
-            "alerts": {"console_colors": False},
-        }
-    )
-
-    assert asyncio.run(cli.simulate(config)) == 3 == cli.expected_simulated_alerts(config)
-    output = capsys.readouterr().out
-    assert output.count("[超短急涨]") == 2
-    assert output.count("[瞬时急涨]") == 1
-    assert "1分钟内价格上涨" in output
-    assert "3分钟内价格上涨" in output
-
-
 @pytest.mark.parametrize(("command", "section"), [("replay", "spike"), ("instant-replay", "instant")])
 def test_spike_replay_commands_pick_their_own_section(monkeypatch, command, section):
     captured = {}
-    config = AppConfig.model_validate({"instant": {"ultra": {"enabled": True}}})
+    config = AppConfig()
     monkeypatch.setattr(cli, "_load_config_or_exit", lambda path: config)
     monkeypatch.setattr(cli, "replay", lambda config, args, spike: captured.update(spike=spike))
     monkeypatch.setattr("sys.argv", ["price_alert", command, "QNT", "--start", "2026-09-28 09:25"])
@@ -251,8 +269,8 @@ def test_simulate_includes_one_alert_per_launch_direction(capsys):
         }
     )
 
-    # 瞬时、短时异动各两个窗口，加放量上涨一条。
-    assert asyncio.run(cli.simulate(config)) == 5 == cli.expected_simulated_alerts(config)
+    # 瞬时异动三个窗口、短时异动两个窗口，加放量上涨一条。
+    assert asyncio.run(cli.simulate(config)) == 6 == cli.expected_simulated_alerts(config)
     assert capsys.readouterr().out.count("[放量上涨]") == 1
 
     both = AppConfig.model_validate(
@@ -264,7 +282,7 @@ def test_simulate_includes_one_alert_per_launch_direction(capsys):
             "alerts": {"console_colors": False},
         }
     )
-    assert asyncio.run(cli.simulate(both)) == 6 == cli.expected_simulated_alerts(both)
+    assert asyncio.run(cli.simulate(both)) == 7 == cli.expected_simulated_alerts(both)
     output = capsys.readouterr().out
     assert output.count("[放量上涨]") == 1 and output.count("[放量下跌]") == 1
 
@@ -311,14 +329,20 @@ def test_launch_replay_runs_against_fake_exchange(monkeypatch, capsys):
 
 def test_check_config_lists_streak_rule_with_gap_following_cooldown(tmp_path, monkeypatch, capsys):
     path = tmp_path / "config.yaml"
-    path.write_text("instant:\n  short_window:\n    cooldown_seconds: 45\n", encoding="utf-8")
+    path.write_text(
+        "instant:\n  shared_cooldown_seconds: null\n  medium_window:\n    enabled: false\n"
+        "  short_window:\n    cooldown_seconds: 45\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr("sys.argv", ["price-alert", "check-config", "--config", str(path)])
 
     cli.main()
 
     output = capsys.readouterr().out
-    # 连续提醒只属于瞬时异动；两种异动的窗口都按名称列出。
+    # 连续提醒只属于瞬时异动；两种异动的窗口都按名称列出，关掉的瞬时异动窗口也列出来。
     assert "瞬时异动·连续提醒：短窗口同方向提醒连续 3 次、相邻间隔 ≤ 75 秒" in output
+    assert "瞬时异动·中窗口：已关闭" in output and "瞬时异动·长窗口：3分钟内" in output
+    assert "共用冷却" not in output
     assert "短时异动·短窗口：10秒内" in output and "短时异动·连续提醒" not in output
 
 

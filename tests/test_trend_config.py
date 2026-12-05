@@ -96,10 +96,9 @@ def test_trend_volume_range_is_configured_separately_from_atr():
 
     assert atr.volume == VolumeRange(8_000_000)
     assert trend.volume == VolumeRange(3_000_000, 50_000_000)
-    # 上限默认不设，下限默认与瞬时、短时异动的代码默认值一致。
+    # 上限默认不设，下限默认与短时异动的代码默认值一致（瞬时异动按研究选参时的 500 万池另设）。
     assert TrendConfig().max_volume_24h_quote is None
     assert TrendConfig().min_volume_24h_quote == AppConfig().spike.min_volume_24h_quote
-    assert AppConfig().instant.min_volume_24h_quote == AppConfig().spike.min_volume_24h_quote
 
 
 @pytest.mark.parametrize("maximum", [3_000_000, 2_000_000])

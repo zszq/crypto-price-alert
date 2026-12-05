@@ -661,7 +661,7 @@ def test_long_window_alert_is_described_in_minutes():
     assert alert.to_dict()["window"] == "long"
 
 
-def test_only_long_window_length_is_highlighted_in_one_color_for_both_directions():
+def test_only_medium_and_long_window_lengths_are_highlighted_in_one_color_for_both_directions():
     # 短窗口的「30秒」沿用正文方向色，前面不插入任何颜色码。
     short = make_alert()
     assert f"{Style.RESET_ALL}{SURGE_COLOR} | 30秒内价格上涨" in colorize_alert(short, format_alert(short))
@@ -673,6 +673,10 @@ def test_only_long_window_length_is_highlighted_in_one_color_for_both_directions
     drop = replace(surge, direction="drop", change_percent=-2.5)
     drop_text = colorize_alert(drop, format_alert(drop))
     assert f"{LONG_WINDOW_COLOR}3分钟{Style.RESET_ALL}{DROP_COLOR}内价格下跌" in drop_text
+    # 瞬时异动的中窗口与长窗口同样高亮。
+    medium = replace(make_alert(), lookback_seconds=60, window="medium")
+    medium_text = colorize_alert(medium, format_alert(medium))
+    assert f"{LONG_WINDOW_COLOR}1分钟{Style.RESET_ALL}{SURGE_COLOR}内价格上涨" in medium_text
     # 不能与正文、交易对、涨跌幅、地址、各类标签撞色，否则起不到区分作用。
     used = {SURGE_COLOR, DROP_COLOR, SYMBOL_COLOR, SURGE_CHANGE_COLOR, DROP_CHANGE_COLOR, TRADE_URL_COLOR}
     used |= {TREND_LABEL_COLOR, LAUNCH_LABEL_COLOR, DORMANT_LABEL_COLOR, REVERSAL_LABEL_COLOR, SPIKE_LABEL_COLOR}

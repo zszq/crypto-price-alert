@@ -1,8 +1,8 @@
 """第十一轮对拍（PLAN.md 第十一轮判据 5）：超短提醒两个窗口的真实检测器与研究引擎逐条比较，不限合约池。
 
-检测器：默认取 config/default 的 ultra 段，短窗口换成 r11/select.json 选中的 60 秒一组、
-长窗口换成第十轮的 3 分钟一组并启用；
---as-config 直接用 YAML。引擎：rows10 的 L60F60（短）与 L180F60（长）行，按 r8.alerts 加 ATR 占比条件重算。
+检测器：超短提醒的两个窗口现在是 config/default 瞬时异动的中、长窗口（研究报告第二十五节），
+默认中窗口换成 r11/select.json 选中的 60 秒一组、长窗口换成第十轮的 3 分钟一组并启用；
+--as-config 直接用 YAML 的这两个窗口。引擎：rows10 的 L60F60（短）与 L180F60（长）行，按 r8.alerts 加 ATR 占比条件重算。
 --short-only（第十二轮判据 8）：检测器关掉长窗口、引擎只算 L60F60，对拍只留 1 分钟窗口的超短提醒。
 比较（提醒所在秒、方向、窗口）。用法：verify11.py 进程数 [--as-config] [--short-only] [--month 月份] [合约-月份 ...]
 （不给合约时取该月（默认 2026-10）两个窗口引擎提醒合计最多的 30 个合约-月份）
@@ -25,9 +25,8 @@ from r8 import KEEP, Params, alerts, load_chunk, table
 from r9 import OUT9
 from sim import Simulator, load, row_count
 from ultra11 import COOLDOWN, LONG, LONG_ATR_PCT, LONG_PARAMS, SHORT, TRADES, chunks10
-from ultra13 import ShortIndex, gate
 
-from price_alert.assembly import build_detector, build_windows
+from price_alert.assembly import build_detector
 from price_alert.common.models import Candle, PriceTick
 from price_alert.config import load_config
 
@@ -50,11 +49,15 @@ ENGINE = [(SHORT, SHORT_PARAMS, SHORT_ATR_PCT, "short"), (LONG, LONG_PARAMS, LON
 
 
 def ultra_config():
-    ultra = load_config(ROOT / "config" / "default").instant.ultra
+    """瞬时异动只留中、长窗口（原超短提醒的 1 分钟、3 分钟窗口），关掉短窗口与共用冷却。"""
+    instant = load_config(ROOT / "config" / "default").instant
+    instant = instant.model_validate(
+        {**instant.model_dump(), "short_window": {"enabled": False}, "shared_cooldown_seconds": None}
+    )
     if SHORT_ONLY:
-        ultra = ultra.model_validate({**ultra.model_dump(), "long_window": {"enabled": False}})
+        instant = instant.model_validate({**instant.model_dump(), "long_window": {"enabled": False}})
     if AS_CONFIG:
-        return ultra
+        return instant
     short = dict(lookback_seconds=60, min_change_percent=SHORT_PARAMS.a, trigger_atr_multiple=SHORT_PARAMS.b,
                  confirmation_seconds=SHORT_PARAMS.c, min_window_trades=TRADES, cooldown_seconds=int(COOLDOWN),
                  min_atr_percent=SHORT_ATR_PCT)
@@ -62,7 +65,10 @@ def ultra_config():
                 trigger_atr_multiple=LONG_PARAMS.b, confirmation_seconds=LONG_PARAMS.c,
                 min_window_trades=LONG_PARAMS.trades, cooldown_seconds=int(LONG_PARAMS.cooldown),
                 min_atr_percent=LONG_ATR_PCT)
-    return ultra.model_validate({**ultra.model_dump(), "enabled": True, "short_window": short, "long_window": long})
+    return instant.model_validate(
+        {**instant.model_dump(), "medium_window": instant.medium_window.model_dump() | short,
+         "long_window": instant.long_window.model_dump() | long}
+    )
 
 
 def detector_alerts(key: str) -> set[tuple[int, int, str]]:
@@ -71,22 +77,18 @@ def detector_alerts(key: str) -> set[tuple[int, int, str]]:
     prev = load_klines(symbol, previous_month(month))
     prev = prev[prev[:, 0] >= start - EXTRA_WARM * 60] if len(prev) else prev
     candles = [Candle(datetime.fromtimestamp(r[0], UTC), r[5], r[3], r[4], r[2]) for r in prev]
-    # 超短提醒后来并进了瞬时异动的检测器（研究报告第二十五节）：这里只取它的窗口、不共用冷却，补齐上限按超短窗口自己的；
-    # YAML 里超短窗口的冷却后来改成分方向，--as-config 时引擎仍按不分方向算，会有少量差异。
-    # 合成后的检测器整体对拍见 move_accuracy.md 第二十五节。
-    instant = load_config(ROOT / "config" / "default").instant
-    instant = instant.model_validate(
-        {**instant.model_dump(), "ultra": ultra_config().model_dump(), "shared_cooldown_seconds": None}
-    )
-    windows = [window for window in build_windows(instant) if window.kind == "ultra"]
-    detector = build_detector(instant, windows=windows, streak=False)
+    # 只有中、长两个窗口、不共用冷却，补齐上限按 1 分钟窗口自己的；YAML 里两个窗口的冷却后来改成分方向，
+    # --as-config 时引擎仍按不分方向算，会有少量差异。合成后的检测器整体对拍见 move_accuracy.md 第二十五节。
+    detector = build_detector(ultra_config(), streak=False)
     detector.add_symbol(symbol, candles, 1e9)
     t, price, size = load_trades(symbol, month)
     out = set()
     for ts, px, sz in zip(t, price, size, strict=True):
         tick = PriceTick(symbol, float(px), abs(float(sz)), datetime.fromtimestamp(float(ts), UTC))
         for alert in detector.add_tick(tick):
-            out.add((int(alert.timestamp.timestamp()), 1 if alert.direction == "surge" else -1, alert.window))
+            # 中窗口即这一轮的 1 分钟「短窗口」，按引擎的叫法比较。
+            window = "short" if alert.window == "medium" else alert.window
+            out.add((int(alert.timestamp.timestamp()), 1 if alert.direction == "surge" else -1, window))
     return out
 
 
@@ -94,31 +96,17 @@ def _ok(atr_pct: float | None):
     return None if atr_pct is None else (lambda rr, i: rr["atrpct"][i] >= atr_pct)
 
 
-def _after_short_step() -> float | None:
-    long = ultra_config().long_window
-    return long.after_short_step_percent if long.enabled else None
-
-
-# 配置里开了「1 分钟同向报过后 3 分钟窗口再走远才报」（第十三轮）时，引擎按 ultra13 的同一口径拦
-AFTER_SHORT_STEP = _after_short_step()
-
-
 def engine_alerts(key: str) -> set[tuple[int, int, str]]:
     month = key.rsplit("-", 1)[1]
     path = ROWS10 / f"{key}.npz"
     out = set()
-    short_index = None
     for variant, params, atr_pct, window in ENGINE:
         if not path.exists() or not row_count(path, variant):
             continue
         rows = load(variant, [month], KEEP, [path])
         rows.cols["pool"] = np.full(len(rows), 0xFF, np.uint8)
-        ok = _ok(atr_pct)
-        if window == "long" and AFTER_SHORT_STEP is not None and short_index is not None:
-            ok = gate(short_index, AFTER_SHORT_STEP)
-        idx = alerts(rows, params, ok, sim=Simulator(rows))
-        if window == "short" and len(idx):
-            short_index = ShortIndex.of_rows(rows, idx)
+        # 第十三轮的「1 分钟同向报过后 3 分钟窗口再走远才报」已删掉（共用冷却下不起作用），引擎也不再拦。
+        idx = alerts(rows, params, _ok(atr_pct), sim=Simulator(rows))
         out |= {(int(np.floor(rows["t"][i])), int(rows["dir"][i]), window) for i in idx}
     return out
 

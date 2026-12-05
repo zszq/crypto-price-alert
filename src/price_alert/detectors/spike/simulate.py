@@ -38,8 +38,18 @@ def simulate_spike(config: AtrSpikeConfig) -> list[PriceAlert | StreakAlert]:
 
 
 def _demo_atr(window: SpikeWindow) -> float:
-    # 开了 ATR 占比下限时，种子 ATR 留出两倍余量：平稳段让 ATR 衰减、急拉抬高价格，都会拉低占比。
-    return DEMO_ATR if window.min_atr_percent is None else max(DEMO_ATR, window.min_atr_percent * 2)
+    """开了 ATR 占比下限时，ATR 要按急拉之后的价格算够占比（留两成余量）；急拉幅度又随 ATR 变大，所以反解。
+
+    急拉到 100 + 1.1 × max(ATR × 倍数, 最低涨跌幅)，要求 ATR ≥ 占比 × 急拉后的价格。
+    """
+    if window.min_atr_percent is None:
+        return DEMO_ATR
+    share = window.min_atr_percent / 100 * 1.2
+    slope = share * 1.1 * window.trigger_atr_multiple
+    if slope >= 1:
+        # ATR 倍数与占比都很高时，涨得越多占比越低，永远够不上；合成行情造不出来，直说而不是静默少一条。
+        raise ValueError("min_atr_percent 与 trigger_atr_multiple 同时过高，合成行情无法同时满足")
+    return max(DEMO_ATR, share * _PRICE / (1 - slope), share * (_PRICE + 1.1 * window.min_change_percent))
 
 
 def _build_demo_candles(end: datetime, count: int, interval_seconds: int, atr: float = DEMO_ATR) -> list[Candle]:
@@ -73,31 +83,37 @@ def _simulate_window(config: AtrSpikeConfig, window: SpikeWindow) -> list[PriceA
         int(flat_start.timestamp()) // interval_seconds * interval_seconds,
         tz=UTC,
     )
+    atr = _demo_atr(window)
     detector.add_symbol(
         SYMBOL,
-        _build_demo_candles(history_end, config.atr_period + 1, interval_seconds, _demo_atr(window)),
+        _build_demo_candles(history_end, config.atr_period + 1, interval_seconds, atr),
         1_000_000_000,
     )
 
-    # 每秒成交笔数要足以让一个观察窗口满足 min_window_trades。
-    trades_per_second = max(1, math.ceil(window.min_window_trades / window.lookback_seconds))
+    # 每秒成交笔数要足以让一个观察窗口满足 min_window_trades；取偶数，平稳段每秒一高一低成对成交。
+    trades_per_second = max(2, math.ceil(window.min_window_trades / window.lookback_seconds))
+    trades_per_second += trades_per_second % 2
 
-    def ticks_at(second: datetime, price: float, label: str) -> list[PriceTick]:
+    def ticks_at(second: datetime, prices: list[float], label: str) -> list[PriceTick]:
         return [
             PriceTick(SYMBOL, price, 1.0, second + timedelta(milliseconds=index), f"{label}-{index}")
-            for index in range(trades_per_second)
+            for index, price in enumerate(prices)
         ]
 
+    # 平稳段每秒在种子 ATR 的上下沿各成交一半：每秒均价仍是 100（窗口涨跌为 0），K 线波幅却保持在种子 ATR，
+    # ATR 不衰减。全在 100 成交时，ATR 周期短或窗口长（跨几十根 K 线）会把 ATR 衰减到占比门槛以下，模拟就报不出来。
+    swing = [100.0 + atr / 2, 100.0 - atr / 2] * (trades_per_second // 2)
     for offset in range(window.lookback_seconds + 1):
-        for tick in ticks_at(flat_start + timedelta(seconds=offset), 100.0, f"flat-{offset}"):
+        for tick in ticks_at(flat_start + timedelta(seconds=offset), swing, f"flat-{offset}"):
             detector.add_tick(tick)
 
-    # 平稳段跨过的 K 线只会让 ATR 衰减，按种子 ATR 计算的位移因此总能满足 ATR 倍数。
-    moved_price = 100.0 + max(_demo_atr(window) * window.trigger_atr_multiple, window.min_change_percent) * 1.1
+    # ATR 保持在种子值，位移按它算就能满足 ATR 倍数；_demo_atr 已保证急拉后的占比也够。
+    moved_price = 100.0 + max(atr * window.trigger_atr_multiple, window.min_change_percent) * 1.1
     alerts: list[PriceAlert | StreakAlert] = []
     # 多送一秒用于结算最后一个确认桶，与真实行情的完整秒检测保持一致。
+    moved = [moved_price] * trades_per_second
     for offset in range(window.confirmation_seconds + 1):
-        for tick in ticks_at(move_start + timedelta(seconds=offset), moved_price, f"demo-{offset}"):
+        for tick in ticks_at(move_start + timedelta(seconds=offset), moved, f"demo-{offset}"):
             alerts.extend(detector.add_tick(tick))
     return alerts
 

@@ -1,4 +1,5 @@
-"""第十轮对拍（PLAN.md 第十轮判据 5）：config/default 的 ultra 段（超短提醒）真实检测器与研究引擎逐条比较，不限合约池。
+"""第十轮对拍（PLAN.md 第十轮判据 5）：超短提醒的 3 分钟窗口（现在是 config/default 瞬时异动的长窗口）真实检测器
+与研究引擎逐条比较，不限合约池。
 
 检测器只有一个 180 秒窗口，补齐上限是 180 秒；引擎用 rows8 的 L180F30 行（补齐上限 30 秒，选参所用的近似），
 差异就是这一近似加上两边的细节出入。超短提醒没有连续提醒。比较（提醒所在秒、方向）。
@@ -37,10 +38,11 @@ def detector_alerts(key: str) -> set[tuple[int, int]]:
     prev = load_klines(symbol, previous_month(month))
     prev = prev[prev[:, 0] >= start - EXTRA_WARM * 60] if len(prev) else prev
     candles = [Candle(datetime.fromtimestamp(r[0], UTC), r[5], r[3], r[4], r[2]) for r in prev]
-    # 超短提醒后来并进了瞬时异动的检测器（研究报告第二十五节）：这里只取它的窗口、不共用冷却，补齐上限按超短窗口自己的。
+    # 超短提醒后来并进了瞬时异动、3 分钟窗口成了它的长窗口（研究报告第二十五节）：这里只取长窗口、不共用冷却，
+    # 补齐上限按它自己的 180 秒。
     instant = load_config(CONFIG).instant
     instant = instant.model_validate({**instant.model_dump(), "shared_cooldown_seconds": None})
-    windows = [window for window in build_windows(instant) if window.kind == "ultra"]
+    windows = [window for window in build_windows(instant) if window.name == "long"]
     detector = build_detector(instant, windows=windows, streak=False)
     detector.add_symbol(symbol, candles, 1e9)
     t, price, size = load_trades(symbol, month)
