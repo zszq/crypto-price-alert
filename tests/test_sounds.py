@@ -10,16 +10,16 @@ from pathlib import Path
 
 from price_alert.detectors.dormant.alerts import DormantAlert
 from price_alert.detectors.dormant.rule import DormantMetrics
+from price_alert.detectors.instant.alerts import InstantAlert
+from price_alert.detectors.instant.streak import StreakAlert
 from price_alert.detectors.launch.alerts import LaunchAlert
 from price_alert.detectors.launch.rule import LaunchMetrics
-from price_alert.detectors.spike.alerts import PriceAlert
-from price_alert.detectors.spike.streak import StreakAlert
 from price_alert.detectors.trend.alerts import TrendAlert
 from price_alert.detectors.trend.pattern import PatternMetrics
 from price_alert.notify import sounds
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
-PRICE_ALERT = PriceAlert(
+PRICE_ALERT = InstantAlert(
     symbol="BTC_USDT",
     direction="surge",
     price=101.0,
@@ -32,7 +32,6 @@ PRICE_ALERT = PriceAlert(
     trade_count=10,
     volume_24h_quote=1_000_000_000,
     timestamp=NOW,
-    kind="instant",
 )
 STREAK_ALERT = StreakAlert("BTC_USDT", "drop", 3, NOW, 100.0, 97.0, -3.0, 30, 1_000_000_000, NOW)
 TREND_ALERT = TrendAlert(
@@ -76,9 +75,6 @@ def test_each_alert_kind_maps_to_its_own_sound():
     # 瞬时异动的中、长窗口同一个音：报的都是走得慢一些的行情。
     assert sounds.sound_for(replace(PRICE_ALERT, window="medium", lookback_seconds=60)) == "long"
     assert sounds.sound_for(replace(PRICE_ALERT, window="long", lookback_seconds=180)) == "long"
-    # 短时异动不分窗口，一个音。
-    assert sounds.sound_for(replace(PRICE_ALERT, kind="spike")) == "spike"
-    assert sounds.sound_for(replace(PRICE_ALERT, kind="spike", window="long", lookback_seconds=180)) == "spike"
     assert sounds.sound_for(STREAK_ALERT) == "streak"
     assert sounds.sound_for(TREND_ALERT) == "trend"
     assert sounds.sound_for(replace(TREND_ALERT, continuing=True)) == "trend_continuing"
@@ -90,11 +86,7 @@ def test_each_alert_kind_maps_to_its_own_sound():
 
 def test_priority_order_is_launch_streak_trend_then_second_level():
     priority = sounds.SOUND_PRIORITY
-    assert priority["launch"] > priority["dormant"] > priority["streak"] > priority["trend"]
-    # 短时异动比瞬时异动重要（每天几十条、提醒后更常延续），仍让位于趋势。
-    assert priority["trend"] > priority["spike"] > priority["short"]
-    # 反弹回落每天只有几条，比连续提醒重要，与冷门启动同级、低于放量启动。
-    assert priority["dormant"] == priority["reversal"] > priority["streak"]
+    assert priority["launch"] > priority["dormant"] > priority["streak"] > priority["trend"] > priority["short"]
     assert priority["trend"] == priority["trend_continuing"]
     assert priority["short"] == priority["long"]
     assert set(priority) == set(sounds.SOUND_NAMES) == set(sounds.SOUND_LABELS)
@@ -136,12 +128,11 @@ def test_launch_sound_is_the_loudest():
 
 
 def test_frequent_second_level_sounds_are_quieter_than_the_rest():
-    # 瞬时异动最常响：音量低于趋势与放量，短时异动稍响，连续提醒再响一点。
+    # 瞬时异动最常响：音量低于趋势与放量，连续提醒稍响一点。
     specs = sounds.SOUND_SPECS
-    for name in ("short", "long", "spike", "streak"):
+    for name in ("short", "long", "streak"):
         assert specs[name].peak_level < specs["trend"].peak_level == specs["trend_continuing"].peak_level
-    assert specs["short"].peak_level == specs["long"].peak_level
-    assert specs["long"].peak_level < specs["spike"].peak_level < specs["streak"].peak_level
+    assert specs["short"].peak_level == specs["long"].peak_level < specs["streak"].peak_level
 
 
 def test_trend_bell_has_no_harsh_high_partials():
@@ -165,20 +156,18 @@ def test_families_share_timbre_so_each_kind_is_recognizable():
     assert specs["trend"].timbre == specs["trend_continuing"].timbre
     timbres = {
         specs["short"].timbre,
-        specs["spike"].timbre,
         specs["trend"].timbre,
         specs["launch"].timbre,
         specs["dormant"].timbre,
-        specs["reversal"].timbre,
     }
-    assert len(timbres) == 6
+    assert len(timbres) == 4
     # 都是单音或依次敲几个音，没有同时响的。
     for name, spec in specs.items():
         starts = [strike.start_seconds for strike in spec.strikes]
         assert len(set(starts)) == len(starts), name
     # 「敲两下」在两类里都表示连续/延续。
     assert len(specs["streak"].strikes) == len(specs["trend_continuing"].strikes) == 2
-    assert len(specs["short"].strikes) == len(specs["spike"].strikes) == len(specs["trend"].strikes) == 1
+    assert len(specs["short"].strikes) == len(specs["trend"].strikes) == 1
     # 冷门启动与放量启动时长相同、同样上行，但音色不同、节奏更慢，不会听混。
     assert specs["dormant"].length_seconds == specs["launch"].length_seconds
     def gaps(name: sounds.SoundName) -> list[float]:

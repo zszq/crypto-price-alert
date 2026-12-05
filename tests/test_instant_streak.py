@@ -2,8 +2,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from price_alert.detectors.spike.alerts import PriceAlert
-from price_alert.detectors.spike.streak import StreakAlert, StreakRule, StreakTracker, describe_duration
+from price_alert.detectors.instant.alerts import InstantAlert
+from price_alert.detectors.instant.streak import StreakAlert, StreakRule, StreakTracker, describe_duration
 from price_alert.notify.notifier import (
     DROP_COLOR,
     SURGE_COLOR,
@@ -15,7 +15,7 @@ from price_alert.notify.notifier import (
 BASE = datetime(2026, 10, 9, 5, 54, 12, tzinfo=UTC)
 
 
-def short_alert(offset: float, reference: float, price: float, direction: str = "surge", **overrides) -> PriceAlert:
+def short_alert(offset: float, reference: float, price: float, direction: str = "surge", **overrides) -> InstantAlert:
     values = {
         "symbol": "RLC_USDT",
         "direction": direction,
@@ -31,10 +31,10 @@ def short_alert(offset: float, reference: float, price: float, direction: str = 
         "timestamp": BASE + timedelta(seconds=offset),
         "price_decimals": 4,
     }
-    return PriceAlert(**(values | overrides))
+    return InstantAlert(**(values | overrides))
 
 
-def observe_all(tracker: StreakTracker, alerts: list[PriceAlert]) -> list[StreakAlert | None]:
+def observe_all(tracker: StreakTracker, alerts: list[InstantAlert]) -> list[StreakAlert | None]:
     return [tracker.observe(alert) for alert in alerts]
 
 

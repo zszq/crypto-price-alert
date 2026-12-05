@@ -1,4 +1,4 @@
-"""瞬时异动、短时异动的历史成交回放（cli instant-replay / replay）。
+"""瞬时异动的历史成交回放（cli instant-replay）。
 
 用与实时监控完全相同的检测器逐秒重放一段行情，解释它为什么提醒或没有提醒。
 
@@ -16,19 +16,19 @@ from datetime import datetime, timedelta
 from price_alert.assembly import build_detector, build_windows
 from price_alert.common.formatting import BEIJING_TIME, beijing_time, format_price
 from price_alert.common.models import INTERVAL_SECONDS, PriceTick
-from price_alert.detectors.replay import ReplayData, ReplayPlan, second_of
-from price_alert.detectors.spike.alerts import NAMES, PriceAlert
-from price_alert.detectors.spike.config import AtrSpikeConfig
-from price_alert.detectors.spike.detector import BASELINE_TOLERANCE_SECONDS
-from price_alert.detectors.spike.streak import StreakAlert, StreakRule, describe_streak_rule
-from price_alert.detectors.spike.windows import (
+from price_alert.detectors.instant.alerts import NAME, InstantAlert
+from price_alert.detectors.instant.config import InstantConfig
+from price_alert.detectors.instant.detector import BASELINE_TOLERANCE_SECONDS
+from price_alert.detectors.instant.streak import StreakAlert, StreakRule, describe_streak_rule
+from price_alert.detectors.instant.windows import (
     OUTCOME_LABELS,
     WINDOW_LABELS,
+    InstantWindow,
     Outcome,
-    SpikeWindow,
     WindowEvaluation,
     describe_rule,
 )
+from price_alert.detectors.replay import ReplayData, ReplayPlan, second_of
 from price_alert.notify.notifier import format_alert
 
 # 这些结果说明窗口已经进入或越过门槛判定，默认输出只列它们，其余秒只计入统计。
@@ -38,8 +38,6 @@ _NOTABLE_OUTCOMES = frozenset(
         Outcome.CARRIED,
         Outcome.MOVE_FADED,
         Outcome.LOW_VOLATILITY,
-        Outcome.PRIOR_TREND,
-        Outcome.NO_TRADE_BURST,
         Outcome.COOLDOWN,
         Outcome.ALERT,
     }
@@ -49,41 +47,38 @@ _NOTABLE_OUTCOMES = frozenset(
 @dataclass(frozen=True, slots=True)
 class ReplayResult:
     plan: ReplayPlan
-    windows: tuple[SpikeWindow, ...]
+    windows: tuple[InstantWindow, ...]
     evaluations: list[WindowEvaluation]
-    alerts: list[PriceAlert | StreakAlert]
+    alerts: list[InstantAlert | StreakAlert]
     trades_fed: int
     warmup_candles: int
     price_decimals: int | None = None
     streak_rule: StreakRule | None = None
     # 区间内最后一个有成交的秒，没有后续成交来结算、因而缺少判定时才有值。
     unsettled_second: datetime | None = None
-    # 回放的是哪一种提醒（瞬时异动 / 短时异动），输出标题用。
-    name: str = ""
 
 
-def plan_replay(symbol: str, start: datetime, end: datetime, spike: AtrSpikeConfig) -> ReplayPlan:
+def plan_replay(symbol: str, start: datetime, end: datetime, instant: InstantConfig) -> ReplayPlan:
     if end <= start:
         raise ValueError("结束时间必须晚于开始时间")
-    interval = INTERVAL_SECONDS[spike.candle_interval]
-    # 开了附加条件的窗口还要窗口之前的成交（前置走势、1 小时成交暴增），喂入起点按更早的那个留。
-    max_lookback = max(max(window.lookback_seconds, window.history_seconds) for window in build_windows(spike))
+    interval = INTERVAL_SECONDS[instant.candle_interval]
+    max_lookback = max(window.lookback_seconds for window in build_windows(instant))
     earliest = int(start.timestamp()) - max_lookback - BASELINE_TOLERANCE_SECONDS
     feed_start = datetime.fromtimestamp(earliest // interval * interval, tz=BEIJING_TIME)
-    warmup_start = feed_start - timedelta(seconds=interval * spike.warmup_candles)
+    warmup_start = feed_start - timedelta(seconds=interval * instant.warmup_candles)
     return ReplayPlan(symbol, start, end, feed_start, warmup_start)
 
 
-def run_replay(spike: AtrSpikeConfig, plan: ReplayPlan, data: ReplayData) -> ReplayResult:
+def run_replay(instant: InstantConfig, plan: ReplayPlan, data: ReplayData) -> ReplayResult:
     """离线驱动检测器；冷却从空白开始，与实时进程当时的冷却状态可能不同。"""
     evaluations: list[WindowEvaluation] = []
-    detector = build_detector(spike, observer=evaluations.append)
+    detector = build_detector(instant, observer=evaluations.append)
     # 只用 feed_start 之前已收盘的 K 线：之后的行情全部由成交重建，才与实时监控的 ATR 口径一致。
     seed = [candle for candle in data.candles if candle.timestamp < plan.feed_start]
     # 历史 24h 成交额无从得知，回放也不依赖它，填 0 即可。
     detector.add_symbol(plan.symbol, seed, 0.0, price_decimals=data.price_decimals)
 
-    alerts: list[PriceAlert | StreakAlert] = []
+    alerts: list[InstantAlert | StreakAlert] = []
     fed = 0
     last_tick: PriceTick | None = None
     for tick in data.trades:
@@ -103,11 +98,11 @@ def run_replay(spike: AtrSpikeConfig, plan: ReplayPlan, data: ReplayData) -> Rep
     # 提醒与 ALERT 判定一一对应且顺序相同；按判定所属的秒筛选，而不是按结算它的成交时间，
     # 否则区间两端会多算或漏算。
     fired = iter(item for item in evaluations if item.outcome is Outcome.ALERT)
-    kept: list[PriceAlert | StreakAlert] = []
+    kept: list[InstantAlert | StreakAlert] = []
     keep = False
     for alert in alerts:
         # 连续提醒没有自己的判定，紧跟在触发它的短窗口提醒之后，随那条提醒一起取舍。
-        if isinstance(alert, PriceAlert):
+        if isinstance(alert, InstantAlert):
             keep = in_range(next(fired).second)
         if keep:
             kept.append(alert)
@@ -121,11 +116,10 @@ def run_replay(spike: AtrSpikeConfig, plan: ReplayPlan, data: ReplayData) -> Rep
         price_decimals=data.price_decimals,
         unsettled_second=unsettled if unsettled is not None and in_range(unsettled) else None,
         streak_rule=detector.streak_rule,
-        name=NAMES[detector.kind],
     )
 
 
-def _closeness(evaluation: WindowEvaluation, window: SpikeWindow) -> float:
+def _closeness(evaluation: WindowEvaluation, window: InstantWindow) -> float:
     # 两道门槛是“且”的关系，离触发有多近取决于较弱的那一道，所以取两者达标比例的较小值。
     if evaluation.change_percent is None or evaluation.move_atr is None:
         return 0.0
@@ -135,14 +129,14 @@ def _closeness(evaluation: WindowEvaluation, window: SpikeWindow) -> float:
     )
 
 
-def _is_notable(evaluation: WindowEvaluation, window: SpikeWindow) -> bool:
+def _is_notable(evaluation: WindowEvaluation, window: InstantWindow) -> bool:
     if evaluation.outcome in _NOTABLE_OUTCOMES:
         return True
     # 笔数检查排在门槛之前，笔数不足但涨跌已达标的秒要单独捞出来，才看得到“差在笔数”。
     return evaluation.outcome is Outcome.FEW_TRADES and _closeness(evaluation, window) >= 1.0
 
 
-def _format_row(evaluation: WindowEvaluation, window: SpikeWindow, decimals: int | None) -> str:
+def _format_row(evaluation: WindowEvaluation, window: InstantWindow, decimals: int | None) -> str:
     parts = [beijing_time(evaluation.second, "%H:%M:%S"), WINDOW_LABELS[window.name]]
     parts.append(format_price(evaluation.price, decimals) + ("（补齐）" if evaluation.carried else ""))
     if evaluation.change_percent is not None and evaluation.baseline_price is not None:
@@ -153,15 +147,8 @@ def _format_row(evaluation: WindowEvaluation, window: SpikeWindow, decimals: int
         parts.append(f"{evaluation.trade_count} 笔")
     if evaluation.confirmed_seconds:
         parts.append(f"确认 {evaluation.confirmed_seconds}/{window.confirmation_seconds}")
-    if evaluation.outcome in (Outcome.PRIOR_TREND, Outcome.NO_TRADE_BURST, Outcome.ALERT):
-        if window.min_prior_move_percent is not None:
-            prior = evaluation.prior_change_percent
-            parts.append("此前走势 " + ("历史不足" if prior is None else f"{prior:+.2f}%"))
-        if window.min_trade_burst_ratio is not None:
-            burst = evaluation.trade_burst_ratio
-            parts.append("成交笔数 " + ("不足 1 小时历史" if burst is None else f"{burst:.1f} 倍"))
     if window.min_atr_percent is not None and evaluation.atr is not None and evaluation.outcome in (
-        Outcome.LOW_VOLATILITY, Outcome.PRIOR_TREND, Outcome.NO_TRADE_BURST, Outcome.ALERT
+        Outcome.LOW_VOLATILITY, Outcome.ALERT
     ):
         parts.append(f"ATR 占价格 {evaluation.atr / evaluation.price * 100:.2f}%")
     parts.append(OUTCOME_LABELS[evaluation.outcome])
@@ -169,7 +156,7 @@ def _format_row(evaluation: WindowEvaluation, window: SpikeWindow, decimals: int
 
 
 def _window_summary(
-    window: SpikeWindow,
+    window: InstantWindow,
     evaluations: Sequence[WindowEvaluation],
     decimals: int | None,
 ) -> list[str]:
@@ -202,7 +189,7 @@ def render_replay(result: ReplayResult, show_all: bool = False) -> list[str]:
     plan = result.plan
     decimals = result.price_decimals
     lines = [
-        f"{result.name}回放 {plan.symbol}：{beijing_time(plan.start)} ～ {beijing_time(plan.end)}（北京时间）",
+        f"{NAME}回放 {plan.symbol}：{beijing_time(plan.start)} ～ {beijing_time(plan.end)}（北京时间）",
         f"数据：预热 K 线 {result.warmup_candles} 根，成交 {result.trades_fed:,} 笔"
         f"（自 {beijing_time(plan.feed_start, '%H:%M:%S')} 起喂入，为最长窗口预留历史）",
         *(describe_rule(window) for window in result.windows),

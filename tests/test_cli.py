@@ -9,23 +9,21 @@ from price_alert.detectors.dormant.simulate import simulate_dormant
 from price_alert.detectors.launch.simulate import simulate_launch
 
 
-def _only_section(section: str, other: str, spike_config: dict) -> AppConfig:
+def _only_instant(instant: dict) -> AppConfig:
     # 关闭趋势与放量提醒，只验证观察窗口；趋势周期、放量启动由下面的用例单独覆盖。
     return AppConfig.model_validate(
         {
-            section: spike_config,
-            other: {"enabled": False},
+            "instant": instant,
             "trend": {"enabled": False},
             "launch": {"rise": {"enabled": False}},
             "dormant": {"enabled": False},
-            "reversal": {"enabled": False},
             "alerts": {"console_colors": False},
         }
     )
 
 
 @pytest.mark.parametrize(
-    ("spike_config", "expected_alerts"),
+    ("instant", "expected_alerts"),
     [
         ({}, 3),
         ({"short_window": {"lookback_seconds": 45}}, 3),
@@ -52,9 +50,9 @@ def _only_section(section: str, other: str, spike_config: dict) -> AppConfig:
         ({"medium_window": {"enabled": False}, "shared_cooldown_seconds": None}, 2),
     ],
 )
-def test_simulate_produces_one_alert_per_enabled_instant_window(spike_config, expected_alerts, capsys):
+def test_simulate_produces_one_alert_per_enabled_instant_window(instant, expected_alerts, capsys):
     # 三个窗口都带 ATR 占比下限，合成行情要能满足它；每个窗口单独跑，共用冷却不影响模拟。
-    config = _only_section("instant", "spike", spike_config)
+    config = _only_instant(instant)
 
     assert asyncio.run(cli.simulate(config)) == expected_alerts == cli.expected_simulated_alerts(config)
     output = capsys.readouterr().out
@@ -62,43 +60,6 @@ def test_simulate_produces_one_alert_per_enabled_instant_window(spike_config, ex
     assert output.count("[瞬时急涨]") == expected_alerts
     if expected_alerts == 3:
         assert "1分钟内价格上涨" in output
-
-
-@pytest.mark.parametrize(
-    ("spike_config", "expected_alerts"),
-    [
-        ({}, 2),
-        ({"short_window": {"lookback_seconds": 60}}, 2),
-        ({"short_window": {"lookback_seconds": 5, "confirmation_seconds": 5, "min_window_trades": 100}}, 2),
-        (
-            {
-                "candle_interval": "5m",
-                "atr_period": 2,
-                "warmup_candles": 15,
-                "short_window": {"trigger_atr_multiple": 20},
-            },
-            2,
-        ),
-        (
-            {
-                "max_atr_age_seconds": 120,
-                "short_window": {"lookback_seconds": 3600},
-                "long_window": {"enabled": False},
-            },
-            1,
-        ),
-        ({"long_window": {"lookback_seconds": 300, "min_window_trades": 1000, "trigger_atr_multiple": 20}}, 2),
-    ],
-)
-def test_simulate_produces_one_alert_per_enabled_spike_window(spike_config, expected_alerts, capsys):
-    # 短时异动开着附加条件，走另一种合成行情。
-    config = _only_section("spike", "instant", spike_config)
-
-    assert asyncio.run(cli.simulate(config)) == expected_alerts == cli.expected_simulated_alerts(config)
-    output = capsys.readouterr().out
-    assert "[短时急涨]" in output
-    if expected_alerts == 2:
-        assert "分钟内价格上涨" in output
 
 
 @pytest.mark.parametrize(
@@ -116,12 +77,11 @@ def test_simulate_produces_one_alert_per_enabled_trend_period(periods, expected_
             "trend": {"periods": periods},
             "launch": {"rise": {"enabled": False}},
             "dormant": {"enabled": False},
-            "reversal": {"enabled": False},
             "alerts": {"console_colors": False},
         }
     )
-    # 瞬时异动三个窗口、短时异动两个窗口。
-    windows = 5
+    # 瞬时异动三个窗口。
+    windows = 3
 
     assert asyncio.run(cli.simulate(config)) == windows + expected_trend_alerts
     assert cli.expected_simulated_alerts(config) == windows + expected_trend_alerts
@@ -151,18 +111,22 @@ def test_missing_config_file_exits_with_readable_message(tmp_path):
 
 def test_invalid_config_lists_field_path(tmp_path):
     path = tmp_path / "config.yaml"
-    path.write_text("spike:\n  atr_period: 1\n", encoding="utf-8")
+    path.write_text("instant:\n  atr_period: 1\n", encoding="utf-8")
 
-    with pytest.raises(SystemExit, match=r"spike\.atr_period"):
+    with pytest.raises(SystemExit, match=r"instant\.atr_period"):
         cli._load_config_or_exit(str(path))
 
 
 def test_replay_arguments_require_symbol_and_start():
-    args = cli.build_parser().parse_args(["replay", "qnt", "--start", "09:25", "--all"])
+    args = cli.build_parser().parse_args(["instant-replay", "qnt", "--start", "09:25", "--all"])
 
     assert (args.symbol, args.start, args.end, args.all) == ("qnt", "09:25", None, True)
     with pytest.raises(SystemExit):
-        cli.build_parser().parse_args(["replay", "QNT_USDT"])
+        cli.build_parser().parse_args(["instant-replay", "QNT_USDT"])
+    # 短时异动、反弹回落已删除，它们的回放命令也没有了。
+    for removed in ("replay", "reversal-replay"):
+        with pytest.raises(SystemExit):
+            cli.build_parser().parse_args([removed, "QNT", "--start", "09:25"])
 
 
 def test_replay_end_with_only_clock_time_uses_start_date(monkeypatch):
@@ -173,19 +137,19 @@ def test_replay_end_with_only_clock_time_uses_start_date(monkeypatch):
         raise ValueError("stop")
 
     monkeypatch.setattr(cli, "plan_replay", fake_plan)
-    args = cli.build_parser().parse_args(["replay", "QNT", "--start", "2026-09-28 09:25", "--end", "09:36"])
+    args = cli.build_parser().parse_args(["instant-replay", "QNT", "--start", "2026-09-28 09:25", "--end", "09:36"])
 
     with pytest.raises(SystemExit):
-        cli.replay(AppConfig(), args, AppConfig().spike)
+        cli.instant_replay(AppConfig(), args)
     assert captured["symbol"] == "QNT_USDT"
     assert captured["end"].date().isoformat() == "2026-09-28"
 
 
 def test_replay_rejects_end_before_start(tmp_path):
-    args = cli.build_parser().parse_args(["replay", "QNT", "--start", "09:30", "--end", "09:20"])
+    args = cli.build_parser().parse_args(["instant-replay", "QNT", "--start", "09:30", "--end", "09:20"])
 
     with pytest.raises(SystemExit, match="结束时间必须晚于开始时间"):
-        cli.replay(AppConfig(), args, AppConfig().instant)
+        cli.instant_replay(AppConfig(), args)
 
 
 def test_trend_replay_survives_missing_contract_precision(monkeypatch, capsys):
@@ -223,33 +187,18 @@ def test_trend_replay_without_enabled_periods_exits_readably():
         cli.trend_replay(config, args)
 
 
-def test_simulate_skips_windows_when_spike_is_disabled(capsys):
+def test_simulate_skips_windows_when_instant_is_disabled(capsys):
     config = AppConfig.model_validate(
         {
             "instant": {"enabled": False},
-            "spike": {"enabled": False},
             "trend": {"enabled": False},
             "dormant": {"enabled": False},
-            "reversal": {"enabled": False},
             "alerts": {"console_colors": False},
         }
     )
 
     assert asyncio.run(cli.simulate(config)) == 1 == cli.expected_simulated_alerts(config)
     assert "急涨]" not in capsys.readouterr().out
-
-
-@pytest.mark.parametrize(("command", "section"), [("replay", "spike"), ("instant-replay", "instant")])
-def test_spike_replay_commands_pick_their_own_section(monkeypatch, command, section):
-    captured = {}
-    config = AppConfig()
-    monkeypatch.setattr(cli, "_load_config_or_exit", lambda path: config)
-    monkeypatch.setattr(cli, "replay", lambda config, args, spike: captured.update(spike=spike))
-    monkeypatch.setattr("sys.argv", ["price_alert", command, "QNT", "--start", "2026-09-28 09:25"])
-
-    cli.main()
-
-    assert captured["spike"] is getattr(config, section)
 
 
 def test_lock_path_is_per_config_file_and_default_has_no_suffix():
@@ -264,13 +213,12 @@ def test_simulate_includes_one_alert_per_launch_direction(capsys):
         {
             "trend": {"enabled": False},
             "dormant": {"enabled": False},
-            "reversal": {"enabled": False},
             "alerts": {"console_colors": False},
         }
     )
 
-    # 瞬时异动三个窗口、短时异动两个窗口，加放量上涨一条。
-    assert asyncio.run(cli.simulate(config)) == 6 == cli.expected_simulated_alerts(config)
+    # 瞬时异动三个窗口，加放量上涨一条。
+    assert asyncio.run(cli.simulate(config)) == 4 == cli.expected_simulated_alerts(config)
     assert capsys.readouterr().out.count("[放量上涨]") == 1
 
     both = AppConfig.model_validate(
@@ -278,11 +226,10 @@ def test_simulate_includes_one_alert_per_launch_direction(capsys):
             "trend": {"enabled": False},
             "launch": {"fall": {"enabled": True}},
             "dormant": {"enabled": False},
-            "reversal": {"enabled": False},
             "alerts": {"console_colors": False},
         }
     )
-    assert asyncio.run(cli.simulate(both)) == 7 == cli.expected_simulated_alerts(both)
+    assert asyncio.run(cli.simulate(both)) == 5 == cli.expected_simulated_alerts(both)
     output = capsys.readouterr().out
     assert output.count("[放量上涨]") == 1 and output.count("[放量下跌]") == 1
 
@@ -339,11 +286,11 @@ def test_check_config_lists_streak_rule_with_gap_following_cooldown(tmp_path, mo
     cli.main()
 
     output = capsys.readouterr().out
-    # 连续提醒只属于瞬时异动；两种异动的窗口都按名称列出，关掉的瞬时异动窗口也列出来。
+    # 窗口按名称列出，关掉的窗口也列出来。
     assert "瞬时异动·连续提醒：短窗口同方向提醒连续 3 次、相邻间隔 ≤ 75 秒" in output
     assert "瞬时异动·中窗口：已关闭" in output and "瞬时异动·长窗口：3分钟内" in output
     assert "共用冷却" not in output
-    assert "短时异动·短窗口：10秒内" in output and "短时异动·连续提醒" not in output
+    assert "短时异动" not in output and "反弹回落" not in output
 
 
 def test_preview_sounds_plays_every_kind_in_order(monkeypatch, capsys):
@@ -373,10 +320,8 @@ def test_simulate_includes_one_dormant_alert(capsys):
     config = AppConfig.model_validate(
         {
             "instant": {"enabled": False},
-            "spike": {"enabled": False},
             "trend": {"enabled": False},
             "launch": {"rise": {"enabled": False}},
-            "reversal": {"enabled": False},
             "alerts": {"console_colors": False},
         }
     )
@@ -389,10 +334,8 @@ def test_simulate_runs_each_enabled_dormant_group(capsys):
     config = AppConfig.model_validate(
         {
             "instant": {"enabled": False},
-            "spike": {"enabled": False},
             "trend": {"enabled": False},
             "launch": {"rise": {"enabled": False}},
-            "reversal": {"enabled": False},
             "dormant": {"slow": {"enabled": True}},
             "alerts": {"console_colors": False},
         }

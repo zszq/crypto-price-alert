@@ -1,8 +1,7 @@
-"""使用 ATR 标准化短时价格位移，识别动态异动。"""
+"""瞬时异动检测：用 ATR 标准化几十秒到几分钟内的价格位移，识别急拉急砸。"""
 
 from __future__ import annotations
 
-from array import array
 from bisect import bisect_right
 from collections import deque
 from collections.abc import Callable, Sequence
@@ -12,60 +11,14 @@ from typing import Literal
 
 from price_alert.common.indicators import WilderAtr
 from price_alert.common.models import Candle, PriceTick
-from price_alert.detectors.spike.alerts import PriceAlert, SpikeKind
-from price_alert.detectors.spike.streak import StreakAlert, StreakRule, StreakTracker
-from price_alert.detectors.spike.windows import (
-    BURST_BASE_SECONDS,
-    BURST_SECONDS,
-    Outcome,
-    SpikeWindow,
-    WindowEvaluation,
-    WindowName,
-)
+from price_alert.detectors.instant.alerts import InstantAlert
+from price_alert.detectors.instant.streak import StreakAlert, StreakRule, StreakTracker
+from price_alert.detectors.instant.windows import InstantWindow, Outcome, WindowEvaluation, WindowName
 
 # 基准桶允许比目标时刻早的秒数：成交稀疏时恰好落在目标秒上的桶未必存在，差一两秒不影响位移的含义。
 BASELINE_TOLERANCE_SECONDS = 2
 Direction = Literal["surge", "drop"]
 _CooldownKey = tuple[str, WindowName] | tuple[str, WindowName, Direction]
-
-
-class _SecondHistory:
-    """每个有成交的秒：时间（Unix 秒）、最后成交价、到这一秒为止的累计成交笔数，按时间递增。
-
-    整个合约池每个合约都要留约 1 小时（3600 个点），三列分开存进 array 每点约 25 字节；
-    用 tuple 加 datetime 存约 176 字节，两个检测器（短时异动、反弹回落）各一份时要多占几百 MB。
-    """
-
-    __slots__ = ("times", "prices", "trades")
-
-    def __init__(self) -> None:
-        self.times = array("q")
-        self.prices = array("d")
-        self.trades = array("q")
-
-    def __len__(self) -> int:
-        return len(self.times)
-
-    def append(self, second: int, price: float, trades: int, oldest_required: int) -> None:
-        self.times.append(second)
-        self.prices.append(price)
-        self.trades.append(trades)
-        self.trim(oldest_required)
-
-    def trim(self, oldest_required: int) -> None:
-        # 与秒桶相同：留一个不晚于最早所需时刻的点，那一刻的价格与累计笔数要靠它确定。
-        stale = bisect_right(self.times, oldest_required) - 1
-        if stale > 0:
-            del self.times[:stale]
-            del self.prices[:stale]
-            del self.trades[:stale]
-
-    def index_at(self, moment: int) -> int:
-        """moment 时刻最后一个有成交的秒的下标；没有那么早的记录时为 -1。"""
-        return bisect_right(self.times, moment) - 1
-
-
-_EMPTY_HISTORY = _SecondHistory()
 
 
 @dataclass(slots=True)
@@ -174,26 +127,21 @@ class _SymbolState:
     atr_stale: bool = False
 
 
-class AtrSpikeDetector:
+class InstantDetector:
     def __init__(
         self,
         *,
         atr_period: int,
         candle_interval_seconds: int,
         max_atr_age_seconds: int,
-        windows: Sequence[SpikeWindow],
+        windows: Sequence[InstantWindow],
         observer: Callable[[WindowEvaluation], None] | None = None,
         streak: StreakRule | None = None,
-        history_seconds: int = 0,
         shared_cooldown_seconds: int | None = None,
-        kind: SpikeKind = "spike",
     ) -> None:
-        """history_seconds 是子类另外需要的逐秒成交历史（秒），与各窗口附加条件所需的取较长者。
-
-        shared_cooldown_seconds：任何一个窗口提醒后，同合约同方向这么多秒内所有窗口都不报（各窗口自己的冷却照旧）；
-        None 不共享。瞬时异动的三个窗口常先后报出同一段行情，共用冷却后每段行情只报一次，
+        """shared_cooldown_seconds：任何一个窗口提醒后，同合约同方向这么多秒内所有窗口都不报（各窗口自己的冷却照旧）；
+        None 不共享。三个窗口常先后报出同一段行情，共用冷却后每段行情只报一次，
         抓到的行情不变（研究报告第二十五节）。按方向分开：急涨的冷却不挡急跌。
-        kind 区分按瞬时异动还是短时异动的参数在跑，只影响提醒的标签与 kind 字段，不影响判定。
         """
         if not windows:
             raise ValueError("至少需要一个观察窗口")
@@ -221,68 +169,10 @@ class AtrSpikeDetector:
         # 共用冷却按（合约, 方向）记任何窗口的上次提醒；与各窗口的冷却记录一样不随合约移出清除。
         self._shared_cooldown = timedelta(seconds=shared_cooldown_seconds) if shared_cooldown_seconds else None
         self._last_shared: dict[tuple[str, Direction], datetime] = {}
-        self.kind = kind
         # 只串联短窗口提醒：中、长窗口冷却不短于窗口长度，本身就在描述持续行情，不需要再串；
         # 连续提醒的间隔也是按短窗口的冷却定的。
         self.streak_rule = streak
         self._streaks = StreakTracker(streak) if streak is not None else None
-        # 前置走势与成交暴增要看窗口之前、乃至 1 小时的成交，秒桶只按窗口保留，所以另记一份逐秒价格与累计笔数。
-        # 没有窗口用到它们时为 0，不记，实时监控不多花内存。
-        span = max([history_seconds, *(window.history_seconds for window in self.windows)])
-        self._history_span = span if span > 0 else None
-        self._history: dict[str, _SecondHistory] = {}
-        # 等待用 REST 补历史的合约：新加入或断线后历史不足，靠实时成交攒满要等 1 小时，期间附加条件判不了。
-        # 自然攒满或补上后移除。补的历史只能接在实时成交之前，所以要记下实时成交从哪一秒开始（秒桶为空时的第一笔）。
-        self._history_pending: set[str] = set()
-        self._live_start: dict[str, int] = {}
-
-    @property
-    def history_seconds(self) -> int:
-        """逐秒成交历史需要保留的秒数；为 0 时不记历史，也不需要补。"""
-        return self._history_span or 0
-
-    def history_backfill(self) -> dict[str, datetime | None]:
-        """等待补历史的合约 → 实时成交开始的那一秒；还没收到实时成交的为 None，此时补了也不知道接在哪里。"""
-        return {
-            symbol: (datetime.fromtimestamp(self._live_start[symbol], UTC) if symbol in self._live_start else None)
-            for symbol in sorted(self._history_pending)
-        }
-
-    def seed_history(self, symbol: str, seconds: Sequence[tuple[int, float, int]], live_start: datetime) -> bool:
-        """把 REST 取回的逐秒成交（Unix 秒、最后成交价、笔数，升序）接在实时成交之前，返回是否采用。
-
-        live_start 是请求前从 history_backfill 读到的实时成交起点，seconds 要含它之前的全部成交。
-        只有起点没变才首尾相接：取数途中断线重连时实时成交重新开始，中间缺了一段，1 小时笔数会算少、
-        暴增倍数算大，宁可不用。拿起点比对而不是比时间，本地时钟与交易所有偏差也不影响。
-        """
-        symbol = symbol.upper()
-        if (
-            self._history_span is None
-            or symbol not in self._history_pending
-            or self._live_start.get(symbol) != int(live_start.timestamp())
-        ):
-            return False
-        live_second = int(live_start.timestamp())
-        kept = [point for point in seconds if point[0] < live_second]
-        seeded = _SecondHistory()
-        # 实时成交第一个秒桶的累计笔数从 0 起算，REST 部分倒着排成负数，两段相减的笔数照样对。
-        running = -sum(count for _, _, count in kept)
-        for second, price, count in kept:
-            running += count
-            seeded.times.append(second)
-            seeded.prices.append(price)
-            seeded.trades.append(running)
-        live = self._history.get(symbol)
-        if live is not None:
-            seeded.times.extend(live.times)
-            seeded.prices.extend(live.prices)
-            seeded.trades.extend(live.trades)
-        if seeded:
-            seeded.trim(seeded.times[-1] - self._history_span)
-        self._history[symbol] = seeded
-        self._history_pending.discard(symbol)
-        return True
-
     @property
     def symbols(self) -> list[str]:
         return sorted(self._states)
@@ -318,37 +208,22 @@ class AtrSpikeDetector:
             # 订阅前当前 K 线已走完一段，用 REST 的未收盘 K 线起步，避免只含订阅后成交的残缺 K 线低估 ATR。
             state.live_bar = _LiveBar.from_candle(live_candle)
         self._states[normalized] = state
-        self._reset_history(normalized, backfill=True)
 
     def remove_symbols(self, symbols: set[str]) -> None:
         # 冷却记录刻意保留：合约被移出后很快重新入池时，不应绕过冷却再次提醒同一段行情。
         for symbol in symbols:
             self._states.pop(symbol, None)
-            self._reset_history(symbol, backfill=False)
 
-    # 断线时一并清空逐秒历史：断线期间成交缺失，1 小时笔数基准已不可靠；秒桶清空后累计笔数从 0 重新计数，
-    # 留着旧记录会算出负数。重连后由服务用 REST 补上，补不上就重新攒满才判定，宁可漏报不误报。
     def mark_stream_gap(self) -> None:
         """行情中断后调用：丢弃秒级窗口与确认进度，并暂停 ATR 判定直到 resync_symbol 回补 K 线。"""
         for state in self._states.values():
             self._invalidate(state)
-        for symbol in list(self._states):
-            self._reset_history(symbol, backfill=True)
 
     def mark_symbol_gap(self, symbol: str) -> None:
         """单个合约的状态可能已不一致时调用（如处理成交中途出错）：与断线同样处理，等 resync_symbol 回补。"""
         state = self._states.get(symbol.upper())
         if state is not None:
             self._invalidate(state)
-            self._reset_history(symbol.upper(), backfill=True)
-
-    def _reset_history(self, symbol: str, backfill: bool) -> None:
-        self._history.pop(symbol, None)
-        self._live_start.pop(symbol, None)
-        if backfill and self._history_span is not None:
-            self._history_pending.add(symbol)
-        else:
-            self._history_pending.discard(symbol)
 
     @staticmethod
     def _invalidate(state: _SymbolState) -> None:
@@ -397,7 +272,7 @@ class AtrSpikeDetector:
         state.atr_stale = False
         return True
 
-    def add_tick(self, tick: PriceTick) -> list[PriceAlert | StreakAlert]:
+    def add_tick(self, tick: PriceTick) -> list[InstantAlert | StreakAlert]:
         symbol = tick.symbol.upper()
         state = self._states.get(symbol)
         if state is None:
@@ -410,15 +285,12 @@ class AtrSpikeDetector:
         state.last_tick_time = timestamp
 
         second = timestamp.replace(microsecond=0)
-        alerts: list[PriceAlert | StreakAlert] = []
+        alerts: list[InstantAlert | StreakAlert] = []
         if state.buckets and state.buckets[-1].timestamp == second:
             state.buckets[-1].add(tick.price, tick.size)
         else:
             self._settle_through(symbol, state, second, tick.price, timestamp, alerts)
             trades_before = state.buckets[-1].trades_through if state.buckets else 0
-            if not state.buckets and self._history_span is not None:
-                # 秒桶为空（新加入或断线后）时的第一笔，累计笔数从这里的 0 起算，补的历史要接在这一秒之前。
-                self._live_start[symbol] = int(second.timestamp())
             current = _SecondBucket(second, trades_before=trades_before)
             current.add(tick.price, tick.size)
             state.buckets.append(current)
@@ -434,25 +306,12 @@ class AtrSpikeDetector:
         second: datetime,
         price: float,
         timestamp: datetime,
-        alerts: list[PriceAlert | StreakAlert],
+        alerts: list[InstantAlert | StreakAlert],
     ) -> None:
         """结算新一秒之前已结束的秒：上一个有成交的秒，以及空档中需要补齐的秒。"""
         if not state.buckets:
             return
         completed = state.buckets[-1]
-        if self._history_span is not None:
-            # 进入结算时最后一个桶就是刚结束的真实秒（补齐桶在结算过程中才追加）。
-            assert completed.last_price is not None
-            completed_second = int(completed.timestamp.timestamp())
-            self._history.setdefault(symbol, _SecondHistory()).append(
-                completed_second,
-                completed.last_price,
-                completed.trades_through,
-                completed_second - self._history_span,
-            )
-            if symbol in self._history_pending and self._live_start[symbol] <= completed_second - self._history_span:
-                # 实时成交已攒满所需长度，不必再补。
-                self._history_pending.discard(symbol)
         missing_seconds = int((second - completed.timestamp).total_seconds()) - 1
         # 等一秒结束才用整秒 VWAP。空档后才结算的秒 VWAP 已过期，要用当前成交价复核；
         # 紧邻结算只迟一秒，不复核，免得新一秒的单笔离群成交否掉本该发出的提醒。
@@ -487,7 +346,7 @@ class AtrSpikeDetector:
         state: _SymbolState,
         bucket: _SecondBucket,
         timestamp: datetime,
-        alerts: list[PriceAlert | StreakAlert],
+        alerts: list[InstantAlert | StreakAlert],
         latest_price: float | None,
         atr: WilderAtr | None,
     ) -> None:
@@ -565,7 +424,7 @@ class AtrSpikeDetector:
         timestamp: datetime,
         latest_price: float | None,
         atr_state: WilderAtr | None,
-    ) -> list[PriceAlert | StreakAlert]:
+    ) -> list[InstantAlert | StreakAlert]:
         """在所有窗口上评估一个已结束的秒；各窗口的冷却与确认进度互不影响，同一秒可以各报一条。
         设了共用冷却时，一个窗口报出后同合约同方向的其他窗口（含同一秒排在后面的）按冷却拦下。"""
         evaluations = [
@@ -573,7 +432,7 @@ class AtrSpikeDetector:
             for window, candidate in zip(self.windows, state.candidates, strict=True)
         ]
 
-        alerts: list[PriceAlert | StreakAlert] = []
+        alerts: list[InstantAlert | StreakAlert] = []
         for index, evaluation in enumerate(evaluations):
             if evaluation.outcome is not Outcome.ALERT:
                 continue
@@ -609,7 +468,7 @@ class AtrSpikeDetector:
         return alerts
 
     @staticmethod
-    def _cooldown_key(symbol: str, window: SpikeWindow, evaluation: WindowEvaluation) -> _CooldownKey:
+    def _cooldown_key(symbol: str, window: InstantWindow, evaluation: WindowEvaluation) -> _CooldownKey:
         if not window.cooldown_per_direction:
             return (symbol, window.name)
         # 走到 ALERT 的判定一定带涨跌幅；方向与提醒的 direction 同一口径。
@@ -620,7 +479,7 @@ class AtrSpikeDetector:
         self,
         symbol: str,
         state: _SymbolState,
-        window: SpikeWindow,
+        window: InstantWindow,
         candidate: _Candidate,
         current: _SecondBucket,
         latest_price: float | None,
@@ -685,71 +544,14 @@ class AtrSpikeDetector:
             # 与补齐桶一样只拦提醒、不重置确认进度。
             return measured(Outcome.MOVE_FADED, confirmed)
         if not window.volatile_enough(atr, current.price):
-            # 与两个附加条件一样只拦这一秒：ATR 每分钟才变，价格往有利方向再走一点也可能让下一秒达标。
+            # 只拦这一秒、不清零确认：ATR 每分钟才变，价格往有利方向再走一点也可能让下一秒达标。
             return measured(Outcome.LOW_VOLATILITY, confirmed)
-        if window.min_prior_move_percent is None and window.min_trade_burst_ratio is None:
-            return measured(Outcome.ALERT, confirmed)
-        # 两个附加条件只在可以提醒的那一秒判定，不满足同样只拦这一秒、不清零确认：急动本身仍成立，下一秒条件满足就该报。
-        history = self._history.get(symbol, _EMPTY_HISTORY)
-        prior = self._prior_change(
-            history, current.timestamp, baseline_price, direction, window.lookback_seconds + window.prior_seconds
-        )
-        burst = self._trade_burst(history, current)
-        gated = replace(
-            measured(Outcome.ALERT, confirmed),
-            # 内部按「顺急动方向为正」判定，记录里换回带符号的实际涨跌幅：急拉之前是负的（下跌）。
-            prior_change_percent=None if prior is None else (prior if direction == "surge" else -prior),
-            trade_burst_ratio=burst,
-        )
-        if window.min_prior_move_percent is not None and (prior is None or prior > -window.min_prior_move_percent):
-            return replace(gated, outcome=Outcome.PRIOR_TREND)
-        if window.min_trade_burst_ratio is not None and (burst is None or burst < window.min_trade_burst_ratio):
-            return replace(gated, outcome=Outcome.NO_TRADE_BURST)
-        return gated
-
-    @staticmethod
-    def _prior_change(
-        history: _SecondHistory,
-        second: datetime,
-        baseline_price: float,
-        direction: Literal["surge", "drop"],
-        offset_seconds: int,
-    ) -> float | None:
-        """second 之前 offset_seconds 秒那一刻（取该时刻最后一个有成交的秒的最后成交价）到基准价的涨跌幅，
-
-        顺急动方向为正；没有那么早的成交时返回 None。
-        """
-        index = history.index_at(int(second.timestamp()) - offset_seconds)
-        if index < 0:
-            return None
-        change = (baseline_price / history.prices[index] - 1.0) * 100.0
-        return change if direction == "surge" else -change
-
-    @staticmethod
-    def _trades_at(history: _SecondHistory, moment: int) -> int | None:
-        index = history.index_at(moment)
-        return history.trades[index] if index >= 0 else None
-
-    @classmethod
-    def _trade_burst(cls, history: _SecondHistory, current: _SecondBucket) -> float | None:
-        """最近 1 分钟成交笔数 ÷ 最近 1 小时每分钟平均笔数；不足 1 小时的成交历史时返回 None。"""
-        second = int(current.timestamp.timestamp())
-        hour_start = cls._trades_at(history, second - BURST_BASE_SECONDS)
-        if hour_start is None:
-            return None
-        hour = current.trades_through - hour_start
-        if hour <= 0:
-            return None
-        # 1 小时前有记录，1 分钟前必然也有。
-        minute_start = cls._trades_at(history, second - BURST_SECONDS)
-        assert minute_start is not None
-        return (current.trades_through - minute_start) / hour * (BURST_BASE_SECONDS / BURST_SECONDS)
-
+        return measured(Outcome.ALERT, confirmed)
     @staticmethod
     def _find_baseline(
         buckets: deque[_SecondBucket],
         current: _SecondBucket,
-        window: SpikeWindow,
+        window: InstantWindow,
     ) -> tuple[_SecondBucket, float] | None:
         """找窗口起点的基准桶与基准价；空档过长、基准价已无意义时返回 None。"""
         target = current.timestamp - timedelta(seconds=window.lookback_seconds)
@@ -772,7 +574,7 @@ class AtrSpikeDetector:
 
     @staticmethod
     def _still_moving(
-        window: SpikeWindow,
+        window: InstantWindow,
         latest_price: float,
         baseline_price: float,
         atr: float,
@@ -788,15 +590,15 @@ class AtrSpikeDetector:
         self,
         symbol: str,
         state: _SymbolState,
-        window: SpikeWindow,
+        window: InstantWindow,
         evaluation: WindowEvaluation,
         timestamp: datetime,
-    ) -> PriceAlert:
+    ) -> InstantAlert:
         # 走到 ALERT 的判定一定带齐了全部指标，这里只做类型收窄。
         assert evaluation.baseline_price is not None and evaluation.change_percent is not None
         assert evaluation.move_atr is not None and evaluation.atr is not None
         assert evaluation.trade_count is not None
-        return PriceAlert(
+        return InstantAlert(
             symbol=symbol,
             direction="surge" if evaluation.change_percent > 0 else "drop",
             price=evaluation.price,
@@ -810,10 +612,5 @@ class AtrSpikeDetector:
             volume_24h_quote=state.volume_24h_quote,
             timestamp=timestamp,
             window=window.name,
-            kind=self.kind,
             price_decimals=state.price_decimals,
-            # 只带窗口实际判了的条件，没开的那一项即使顺手算出了取值也不写进提醒。
-            prior_change_percent=evaluation.prior_change_percent if window.min_prior_move_percent is not None else None,
-            prior_seconds=window.prior_seconds if window.min_prior_move_percent is not None else None,
-            trade_burst_ratio=evaluation.trade_burst_ratio if window.min_trade_burst_ratio is not None else None,
         )

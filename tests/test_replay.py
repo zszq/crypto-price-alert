@@ -4,6 +4,9 @@ import pytest
 
 from price_alert.common.formatting import BEIJING_TIME
 from price_alert.common.models import Candle, PriceTick
+from price_alert.detectors.instant.alerts import InstantAlert
+from price_alert.detectors.instant.config import InstantConfig
+from price_alert.detectors.instant.replay import plan_replay, render_replay, run_replay
 from price_alert.detectors.replay import (
     SETTLE_MARGIN,
     SETTLE_SEARCH_LIMIT,
@@ -12,9 +15,6 @@ from price_alert.detectors.replay import (
     normalize_symbol,
     parse_time,
 )
-from price_alert.detectors.spike.alerts import PriceAlert
-from price_alert.detectors.spike.config import InstantConfig, SpikeConfig
-from price_alert.detectors.spike.replay import plan_replay, render_replay, run_replay
 
 # 回放逻辑与参数无关；这里用门槛宽、不判 ATR 占比的两个窗口（短 30 秒、长 3 分钟），合成行情容易触发，
 # 也不受研究选定的默认值变动影响。
@@ -288,7 +288,7 @@ def test_replay_keeps_streak_alert_right_after_its_short_alert():
 
     result = run_replay(INSTANT, plan, ReplayData(flat_candles(plan), trades, price_decimals=2))
 
-    kinds = [alert.window if isinstance(alert, PriceAlert) else "streak" for alert in result.alerts]
+    kinds = [alert.window if isinstance(alert, InstantAlert) else "streak" for alert in result.alerts]
     assert kinds.count("streak") == 1
     index = kinds.index("streak")
     assert [kind for kind in kinds[:index] if kind == "short"] == ["short"] * 3
@@ -298,16 +298,8 @@ def test_replay_keeps_streak_alert_right_after_its_short_alert():
     assert "[瞬时急涨·连续急涨]" in text
 
 
-def test_plan_reserves_an_hour_when_a_window_judges_trade_burst():
-    # 成交暴增要看 1 小时成交，喂入起点按它留，否则区间开头一小时都判不了。
-    spike = SpikeConfig.model_validate({"short_window": {"min_trade_burst_ratio": 4}})
-    plan = plan_replay("QNT_USDT", START, END, spike)
-    assert plan.feed_start <= START - timedelta(seconds=3600)
 
-
-def test_spike_replay_is_titled_and_reserves_its_gate_history():
-    # 短时异动代码默认开着附加条件：喂入起点要往前留 1 小时，标题写明回放的是哪一种。
-    plan = plan_replay("QNT_USDT", START, END, SpikeConfig())
-    assert plan.feed_start <= START - timedelta(seconds=3600)
-    result = run_replay(SpikeConfig(), plan, ReplayData(flat_candles(plan), tail_jump_trades(plan)))
-    assert "\n".join(render_replay(result)).startswith("短时异动回放 QNT_USDT")
+def test_replay_is_titled_as_instant():
+    plan = plan_replay("QNT_USDT", START, END, INSTANT)
+    result = run_replay(INSTANT, plan, ReplayData(flat_candles(plan), tail_jump_trades(plan)))
+    assert "\n".join(render_replay(result)).startswith("瞬时异动回放 QNT_USDT")

@@ -78,10 +78,6 @@ def futures_trade_url(symbol: str) -> str:
     return f"{TRADE_PAGE_URL}{urllib.parse.quote(symbol, safe='')}"
 
 
-class FetchCancelled(Exception):
-    """调用方要求停止时，分页取数在请求下一页之前抛出。"""
-
-
 class RateLimiter:
     """令牌桶，给所有 REST 出口统一限速。
 
@@ -239,54 +235,6 @@ class GateRestClient:
         for page in self._trade_pages(symbol, start, end):
             self._collect_trades(page, trades, max_trades)
         return sorted(trades.values(), key=lambda tick: (tick.timestamp, _trade_order(tick)))
-
-    def fetch_trade_seconds(
-        self,
-        symbol: str,
-        start: datetime,
-        end: datetime,
-        max_trades: int,
-        stop: threading.Event | None = None,
-    ) -> list[tuple[int, float, int]]:
-        """[start, end) 内每个有成交的秒：（Unix 秒、该秒最后一笔成交价、成交笔数），按时间升序。
-
-        补逐秒成交历史只用得到每秒的汇总，活跃合约一小时就有几十万笔，逐笔留到最后要上百 MB 内存，
-        所以边翻页边汇总：下一页只会取到本页最早那一秒及更早的成交，比它晚的秒已经齐了，汇总后丢掉逐笔。
-        超过 max_trades 笔时抛出 ValueError，免得一个合约占住限速额度太久。
-        stop 置位后不再请求下一页、抛出 FetchCancelled：线程里的翻页没法从 asyncio 取消，不停下来的话断线后
-        还在为用不上的数据消耗限速额度，退出程序时也要等它翻完这一段。
-        """
-        done: dict[int, tuple[float, int]] = {}
-        # 还可能在下一页重复出现的秒：按 id 去重后才能计数。
-        open_seconds: dict[int, dict[str, PriceTick]] = {}
-        total = 0
-
-        def close_after(boundary: float) -> None:
-            nonlocal total
-            for second in [second for second in open_seconds if second > boundary]:
-                ticks = open_seconds.pop(second)
-                last = max(ticks.values(), key=lambda tick: (tick.timestamp, _trade_order(tick)))
-                done[second] = (last.price, len(ticks))
-                total += len(ticks)
-            if total > max_trades:
-                raise ValueError(f"成交超过 {max_trades:,} 笔")
-
-        def check_stop() -> None:
-            if stop is not None and stop.is_set():
-                raise FetchCancelled(f"{symbol} 取数已取消")
-
-        check_stop()
-        for page in self._trade_pages(symbol, start, end):
-            parsed: dict[str, PriceTick] = {}
-            self._collect_trades(page, parsed, math.inf)
-            for key, tick in parsed.items():
-                open_seconds.setdefault(math.floor(tick.timestamp.timestamp()), {})[key] = tick
-            if page:
-                close_after(_oldest_trade_second(page))
-            # 生成器在下一轮循环才请求下一页，在这里检查就能赶在请求之前停下。
-            check_stop()
-        close_after(-math.inf)
-        return [(second, *done[second]) for second in sorted(done)]
 
     def _trade_pages(self, symbol: str, start: datetime, end: datetime) -> Iterator[list[Mapping[str, Any]]]:
         """按 fetch_trades 说明的方式翻页，依次给出 [start, end) 内的原始成交页（从新到旧）。"""

@@ -3,10 +3,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from price_alert.common.models import Candle, PriceTick
-from price_alert.detectors.spike.alerts import PriceAlert, format_spike_alert
-from price_alert.detectors.spike.detector import AtrSpikeDetector
-from price_alert.detectors.spike.streak import StreakAlert, StreakRule
-from price_alert.detectors.spike.windows import Outcome, SpikeWindow, describe_rule
+from price_alert.detectors.instant.alerts import InstantAlert
+from price_alert.detectors.instant.detector import InstantDetector
+from price_alert.detectors.instant.streak import StreakAlert, StreakRule
+from price_alert.detectors.instant.windows import InstantWindow, Outcome, describe_rule
 
 BASE = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -24,7 +24,7 @@ def history(range_size: float, period: int = 3) -> list[Candle]:
     ]
 
 
-def short_window(**overrides) -> SpikeWindow:
+def short_window(**overrides) -> InstantWindow:
     values = {
         "name": "short",
         "lookback_seconds": 10,
@@ -34,11 +34,11 @@ def short_window(**overrides) -> SpikeWindow:
         "min_window_trades": 2,
         "cooldown_seconds": 120,
     }
-    return SpikeWindow(**(values | overrides))
+    return InstantWindow(**(values | overrides))
 
 
-def detector(*extra_windows: SpikeWindow, observer=None) -> AtrSpikeDetector:
-    return AtrSpikeDetector(
+def detector(*extra_windows: InstantWindow, observer=None) -> InstantDetector:
+    return InstantDetector(
         atr_period=3,
         candle_interval_seconds=60,
         max_atr_age_seconds=180,
@@ -47,7 +47,7 @@ def detector(*extra_windows: SpikeWindow, observer=None) -> AtrSpikeDetector:
     )
 
 
-def feed_window(instance: AtrSpikeDetector, symbol: str, final_price: float):
+def feed_window(instance: InstantDetector, symbol: str, final_price: float):
     start = BASE + timedelta(minutes=3)
     alerts = []
     for second in range(11):
@@ -95,7 +95,7 @@ def test_cooldown_is_shared_between_surge_and_drop():
 
 
 def test_per_direction_cooldown_lets_opposite_move_through_but_still_holds_same_direction():
-    instance = AtrSpikeDetector(
+    instance = InstantDetector(
         atr_period=3,
         candle_interval_seconds=60,
         max_atr_age_seconds=180,
@@ -156,7 +156,7 @@ def test_ignores_unknown_and_out_of_order_ticks():
     assert instance.add_tick(PriceTick("BTC_USDT", 80, 1, current - timedelta(seconds=1))) == []
 
 
-def feed_window_at(instance: AtrSpikeDetector, symbol: str, final_price: float, start):
+def feed_window_at(instance: InstantDetector, symbol: str, final_price: float, start):
     alerts = []
     for second in range(11):
         instance.add_tick(PriceTick(symbol, 100.0, 1.0, start + timedelta(seconds=second)))
@@ -300,7 +300,7 @@ def test_cooldown_survives_symbol_leaving_and_rejoining_universe():
     assert feed_window_at(instance, "BTC_USDT", 99.0, BASE + timedelta(minutes=3, seconds=20)) == []
 
 
-def atr_of(instance: AtrSpikeDetector, symbol: str):
+def atr_of(instance: InstantDetector, symbol: str):
     # ATR 没有公开读取接口；K 线口径问题直接检查内部 ATR 最清楚，也不必借助整条提醒链路间接推断。
     return instance._states[symbol].atr
 
@@ -489,7 +489,7 @@ def test_second_left_pending_across_a_late_resync_is_not_judged_with_the_rebuilt
     assert [evaluation.atr for evaluation in after] == [pytest.approx(1.0)]
 
 
-def long_window(**overrides) -> SpikeWindow:
+def long_window(**overrides) -> InstantWindow:
     values = {
         "name": "long",
         "lookback_seconds": 40,
@@ -499,10 +499,10 @@ def long_window(**overrides) -> SpikeWindow:
         "min_window_trades": 5,
         "cooldown_seconds": 40,
     }
-    return SpikeWindow(**(values | overrides))
+    return InstantWindow(**(values | overrides))
 
 
-def feed_prices(instance: AtrSpikeDetector, symbol: str, prices: dict[int, float]):
+def feed_prices(instance: InstantDetector, symbol: str, prices: dict[int, float]):
     start = BASE + timedelta(minutes=3)
     alerts = []
     for second, price in sorted(prices.items()):
@@ -540,7 +540,7 @@ def test_both_windows_alert_in_the_same_second_independently():
 
 
 def test_short_alerts_do_not_extend_long_cooldown():
-    instance = AtrSpikeDetector(
+    instance = InstantDetector(
         atr_period=3,
         candle_interval_seconds=60,
         max_atr_age_seconds=180,
@@ -579,9 +579,9 @@ def fired(alerts) -> list[tuple[str, str, int]]:
     return [(alert.window, alert.direction, int((alert.timestamp - start).total_seconds())) for alert in alerts]
 
 
-def merged(*windows: SpikeWindow, shared: int | None = None, observer=None, streak=None) -> AtrSpikeDetector:
+def merged(*windows: InstantWindow, shared: int | None = None, observer=None, streak=None) -> InstantDetector:
     # 瞬时异动的短、中、长三个窗口在同一个检测器里（assembly 按 instant 段组装）。
-    return AtrSpikeDetector(
+    return InstantDetector(
         atr_period=3,
         candle_interval_seconds=60,
         max_atr_age_seconds=180,
@@ -589,7 +589,6 @@ def merged(*windows: SpikeWindow, shared: int | None = None, observer=None, stre
         observer=observer,
         streak=streak,
         shared_cooldown_seconds=shared,
-        kind="instant",
     )
 
 
@@ -653,12 +652,12 @@ def test_streak_only_counts_the_short_window():
 
     # 中窗口连报几条也不串成连续提醒：连续提醒的标签与间隔都是按短窗口定的。
     assert len(alerts) >= 2
-    assert all(isinstance(alert, PriceAlert) and alert.window == "medium" for alert in alerts)
+    assert all(isinstance(alert, InstantAlert) and alert.window == "medium" for alert in alerts)
 
 
 def test_long_window_baseline_carries_price_through_gap_longer_than_fill_limit():
     evaluations = []
-    instance = AtrSpikeDetector(
+    instance = InstantDetector(
         atr_period=3,
         candle_interval_seconds=60,
         max_atr_age_seconds=180,
@@ -685,7 +684,7 @@ def test_long_window_baseline_carries_price_through_gap_longer_than_fill_limit()
 
 def test_long_window_skips_when_gap_is_longer_than_the_window():
     evaluations = []
-    instance = AtrSpikeDetector(
+    instance = InstantDetector(
         atr_period=3,
         candle_interval_seconds=60,
         max_atr_age_seconds=180,
@@ -729,9 +728,9 @@ def test_price_decimals_follow_the_latest_universe_refresh():
 
 def test_rejects_invalid_window_sets():
     with pytest.raises(ValueError, match="至少需要一个"):
-        AtrSpikeDetector(atr_period=3, candle_interval_seconds=60, max_atr_age_seconds=180, windows=[])
+        InstantDetector(atr_period=3, candle_interval_seconds=60, max_atr_age_seconds=180, windows=[])
     with pytest.raises(ValueError, match="不能重复"):
-        AtrSpikeDetector(
+        InstantDetector(
             atr_period=3,
             candle_interval_seconds=60,
             max_atr_age_seconds=180,
@@ -743,7 +742,7 @@ def test_rejects_invalid_window_sets():
 
 def test_window_with_too_few_trades_does_not_alert_even_when_price_moved():
     evaluations = []
-    instance = AtrSpikeDetector(
+    instance = InstantDetector(
         atr_period=3,
         candle_interval_seconds=60,
         max_atr_age_seconds=180,
@@ -774,7 +773,7 @@ def test_short_window_does_not_fill_gaps_just_because_a_long_window_exists():
 
 
 def test_confirmation_restarts_after_each_alert():
-    instance = AtrSpikeDetector(
+    instance = InstantDetector(
         atr_period=3,
         candle_interval_seconds=60,
         max_atr_age_seconds=180,
@@ -810,7 +809,7 @@ def test_mark_symbol_gap_only_invalidates_that_symbol():
 
 
 def test_consecutive_short_alerts_add_a_streak_alert_and_long_alerts_do_not_count():
-    instance = AtrSpikeDetector(
+    instance = InstantDetector(
         atr_period=3,
         candle_interval_seconds=60,
         max_atr_age_seconds=180,
@@ -826,7 +825,7 @@ def test_consecutive_short_alerts_add_a_streak_alert_and_long_alerts_do_not_coun
     alerts = feed_prices(instance, "BTC_USDT", prices)
 
     # 长窗口提醒夹在中间既不计数也不打断；第 3 条短窗口提醒之后紧跟一条连续提醒，同一串不再重复。
-    kinds = [alert.window if isinstance(alert, PriceAlert) else "streak" for alert in alerts]
+    kinds = [alert.window if isinstance(alert, InstantAlert) else "streak" for alert in alerts]
     assert kinds == ["short", "long", "short", "short", "streak"]
     streak = alerts[-1]
     assert isinstance(streak, StreakAlert)
@@ -835,7 +834,7 @@ def test_consecutive_short_alerts_add_a_streak_alert_and_long_alerts_do_not_coun
 
 
 def test_detector_without_streak_rule_never_adds_streak_alerts():
-    instance = AtrSpikeDetector(
+    instance = InstantDetector(
         atr_period=3,
         candle_interval_seconds=60,
         max_atr_age_seconds=180,
@@ -847,28 +846,16 @@ def test_detector_without_streak_rule_never_adds_streak_alerts():
     alerts = feed_prices(instance, "BTC_USDT", prices)
 
     assert len(alerts) > 3
-    assert all(isinstance(alert, PriceAlert) for alert in alerts)
+    assert all(isinstance(alert, InstantAlert) for alert in alerts)
 
 
-# ---- 前置走势与成交暴增两个附加条件 ----
+# ---- ATR 占价格比例 ----
 
 GATED_START = BASE + timedelta(minutes=3)
 
 
-def gated_detector(observer=None, **overrides) -> AtrSpikeDetector:
-    instance = AtrSpikeDetector(
-        atr_period=3,
-        candle_interval_seconds=60,
-        max_atr_age_seconds=180,
-        windows=[short_window(**overrides)],
-        observer=observer,
-    )
-    instance.add_symbol("GATE_USDT", history(0.2), 20_000_000)
-    return instance
-
-
 def feed_path(
-    instance: AtrSpikeDetector, prices: list[float], counts: list[int] | None = None, start: datetime = GATED_START
+    instance: InstantDetector, prices: list[float], counts: list[int] | None = None, start: datetime = GATED_START
 ) -> list:
     """从 start 起第 i 秒按 prices[i] 成交 counts[i] 笔（默认 1 笔），返回全部提醒。"""
     alerts = []
@@ -880,33 +867,8 @@ def feed_path(
     return alerts
 
 
-def test_prior_gate_blocks_with_trend_move_without_resetting_confirmation():
-    evaluations = []
-    instance = gated_detector(observer=evaluations.append, min_prior_move_percent=2.0, prior_seconds=60)
-    # 一直横盘后急拉：此前没有逆向走势，确认已满的秒都被拦下，确认进度照常累加。
-    alerts = feed_path(instance, [100.0] * 120 + [102.0] * 5)
-
-    assert alerts == []
-    blocked = [item for item in evaluations if item.outcome is Outcome.PRIOR_TREND]
-    assert [item.confirmed_seconds for item in blocked] == [2, 3, 4]
-    assert blocked[0].prior_change_percent == pytest.approx(0.0)
-
-
-def test_prior_gate_allows_rebound_after_decline_and_reports_signed_prior_change():
-    instance = gated_detector(min_prior_move_percent=2.0, prior_seconds=60)
-    # 横盘后跌到 97 停一会儿，再急拉 2%：窗口开始前 60 秒那一刻（仍在 100）到基准价（97）跌了 3%。
-    alerts = feed_path(instance, [100.0] * 60 + [97.0] * 15 + [98.94] * 3)
-
-    assert len(alerts) == 1
-    assert alerts[0].direction == "surge"
-    assert alerts[0].prior_change_percent == pytest.approx(-3.0)
-    assert alerts[0].prior_seconds == 60
-    assert alerts[0].trade_burst_ratio is None
-    assert "此前1分钟 -3.00%" in format_spike_alert(alerts[0])
-
-
-def atr_gated_detector(range_size: float, observer=None) -> AtrSpikeDetector:
-    instance = AtrSpikeDetector(
+def atr_gated_detector(range_size: float, observer=None) -> InstantDetector:
+    instance = InstantDetector(
         atr_period=3,
         candle_interval_seconds=60,
         max_atr_age_seconds=180,
@@ -939,138 +901,3 @@ def test_atr_percent_gate_allows_volatile_contract():
 def test_atr_percent_must_be_positive():
     with pytest.raises(ValueError, match="min_atr_percent"):
         short_window(min_atr_percent=0.0)
-
-
-def test_burst_gate_needs_an_hour_of_history_and_a_surge_in_trades():
-    evaluations = []
-    instance = gated_detector(observer=evaluations.append, min_trade_burst_ratio=4.0)
-    # 不足 1 小时的成交历史：判不了成交暴增，宁可不报。
-    alerts = feed_path(instance, [100.0] * 1800 + [102.0] * 3, [1] * 1800 + [20] * 3)
-    assert alerts == []
-    assert evaluations[-1].outcome is Outcome.NO_TRADE_BURST
-    assert evaluations[-1].trade_burst_ratio is None
-
-    instance = gated_detector(min_trade_burst_ratio=4.0)
-    counts = [1] * 3700 + [20] * 23
-    alerts = feed_path(instance, [100.0] * 3720 + [102.0] * 3, counts)
-    assert len(alerts) == 1
-    assert alerts[0].trade_burst_ratio > 4.0
-    assert alerts[0].prior_change_percent is None
-
-
-def test_burst_gate_rejects_move_without_trade_surge():
-    evaluations = []
-    instance = gated_detector(observer=evaluations.append, min_trade_burst_ratio=4.0)
-    assert feed_path(instance, [100.0] * 3720 + [102.0] * 3) == []
-    assert evaluations[-1].outcome is Outcome.NO_TRADE_BURST
-    assert evaluations[-1].trade_burst_ratio == pytest.approx(1.0, abs=0.1)
-
-
-def test_gated_history_is_bounded_and_cleared_on_gaps():
-    instance = gated_detector(min_trade_burst_ratio=4.0)
-    feed_path(instance, [100.0] * 4000)
-    assert len(instance._history["GATE_USDT"]) <= 3602
-    instance.mark_symbol_gap("GATE_USDT")
-    assert "GATE_USDT" not in instance._history
-    feed_path(instance, [100.0] * 5)
-    instance.mark_stream_gap()
-    assert instance._history == {}
-
-
-def test_windows_without_gates_keep_no_history():
-    instance = gated_detector()
-    feed_path(instance, [100.0] * 30)
-    assert instance._history == {}
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"min_trade_burst_ratio": 60.0},
-        {"min_trade_burst_ratio": 0.0},
-        {"min_prior_move_percent": -1.0},
-        {"prior_seconds": 0},
-    ],
-)
-def test_window_rejects_invalid_gate_values(overrides):
-    with pytest.raises(ValueError):
-        short_window(**overrides)
-
-
-# ---- 用 REST 补逐秒成交历史 ----
-
-
-def rest_seconds(end_second: int, length: int, trades_per_second: int = 1) -> list[tuple[int, float, int]]:
-    return [(second, 100.0, trades_per_second) for second in range(end_second - length, end_second)]
-
-
-def test_backfill_waits_for_live_trades_then_seeded_history_judges_burst_at_once():
-    instance = gated_detector(min_trade_burst_ratio=4.0)
-    # 还没有实时成交，不知道补的历史接在哪里。
-    assert instance.history_backfill() == {"GATE_USDT": None}
-    assert instance.history_seconds == 3600
-
-    feed_path(instance, [100.0])
-    live_start = instance.history_backfill()["GATE_USDT"]
-    assert live_start == GATED_START
-    second = int(GATED_START.timestamp())
-    assert instance.seed_history("GATE_USDT", rest_seconds(second + 5, 3700), live_start)
-    assert instance.history_backfill() == {}
-
-    # 补上 1 小时历史后，刚启动 20 秒就能判成交暴增，不用再等 1 小时。
-    alerts = feed_path(instance, [100.0] * 20 + [102.0] * 3, [20] * 23)
-    assert len(alerts) == 1
-    # 提醒在第 21 秒：实时 441 笔（第 0 秒先后共 21 笔），最近 1 分钟另含补上的 38 秒，1 小时含补上的 3578 秒。
-    assert alerts[0].trade_burst_ratio == pytest.approx((38 + 441) / (3578 + 441) * 60)
-
-
-def test_seeded_history_stops_before_live_start_and_lines_up_trade_counts():
-    instance = gated_detector(min_trade_burst_ratio=4.0)
-    feed_path(instance, [100.0] * 3, [2, 2, 2])
-    live_start = instance.history_backfill()["GATE_USDT"]
-    second = int(GATED_START.timestamp())
-    # REST 区间盖过了实时起点：起点及之后的秒由实时成交负责，不能重复计数。
-    assert instance.seed_history("GATE_USDT", rest_seconds(second + 3, 100, 5), live_start)
-
-    history = instance._history["GATE_USDT"]
-    assert list(history.times) == [*range(second - 97, second), second, second + 1]
-    # REST 最后一秒的累计笔数是 0，与实时第一个秒桶的起算点相同，跨两段相减的笔数照样对。
-    assert history.trades[96] == 0
-    assert history.trades[0] == -96 * 5
-    assert list(history.trades[-2:]) == [2, 4]
-
-
-def test_seed_is_refused_after_the_live_stream_restarts():
-    instance = gated_detector(min_trade_burst_ratio=4.0)
-    feed_path(instance, [100.0])
-    stale_start = instance.history_backfill()["GATE_USDT"]
-    instance.mark_stream_gap()
-    # 断线后实时成交还没恢复：旧起点之前的历史与之后的实时成交之间缺了一段，不能用。
-    assert instance.history_backfill() == {"GATE_USDT": None}
-    assert not instance.seed_history("GATE_USDT", rest_seconds(int(GATED_START.timestamp()), 3700), stale_start)
-
-    instance.resync_symbol("GATE_USDT", history(0.2), None, GATED_START)
-    feed_path(instance, [100.0] * 10, start=GATED_START + timedelta(seconds=30))
-    restarted = instance.history_backfill()["GATE_USDT"]
-    assert restarted is not None and restarted > stale_start
-    assert not instance.seed_history("GATE_USDT", [], stale_start)
-    assert instance.seed_history("GATE_USDT", rest_seconds(int(restarted.timestamp()), 3700), restarted)
-
-
-def test_backfill_is_no_longer_needed_once_live_history_covers_the_span():
-    instance = gated_detector(min_prior_move_percent=2.0, prior_seconds=60)
-    assert instance.history_seconds == 70
-    feed_path(instance, [100.0] * 75)
-    assert instance.history_backfill() == {}
-    instance.mark_symbol_gap("GATE_USDT")
-    assert instance.history_backfill() == {"GATE_USDT": None}
-    instance.remove_symbols({"GATE_USDT"})
-    assert instance.history_backfill() == {}
-
-
-def test_windows_without_gates_never_ask_for_backfill():
-    instance = gated_detector()
-    feed_path(instance, [100.0] * 5)
-    assert instance.history_seconds == 0
-    assert instance.history_backfill() == {}
-    assert not instance.seed_history("GATE_USDT", rest_seconds(int(GATED_START.timestamp()), 10), GATED_START)

@@ -1,10 +1,8 @@
 from datetime import timedelta
 
-import pytest
-
 from price_alert.assembly import build_detector, build_windows
-from price_alert.detectors.spike.config import InstantConfig, SpikeConfig
-from price_alert.detectors.spike.streak import StreakRule
+from price_alert.detectors.instant.config import InstantConfig
+from price_alert.detectors.instant.streak import StreakRule
 
 
 def test_build_windows_orders_three_instant_windows_and_respects_each_switch():
@@ -55,22 +53,3 @@ def test_shared_cooldown_reaches_the_detector_only_when_cooldowns_are_kept():
     assert build_detector(InstantConfig.model_validate({"shared_cooldown_seconds": None}))._shared_cooldown is None
     # simulate 整体关掉冷却时，共用冷却同样不该拦。
     assert build_detector(InstantConfig(), cooldown_seconds=0)._shared_cooldown is None
-    assert build_detector(SpikeConfig())._shared_cooldown is None
-
-
-@pytest.mark.parametrize(("config", "kind"), [(InstantConfig(), "instant"), (SpikeConfig(), "spike")])
-def test_each_config_builds_its_own_kind(config, kind):
-    assert build_detector(config).kind == kind
-
-
-def test_spike_defaults_enable_gates_without_streak():
-    # 短时异动代码默认两个窗口都开附加条件；连续提醒只属于瞬时异动，这一段没有 streak 键。
-    short, long = build_windows(SpikeConfig())
-    assert (short.lookback_seconds, short.min_change_percent, short.trigger_atr_multiple) == (10, 1.0, 1.0)
-    assert (short.confirmation_seconds, short.min_window_trades, short.cooldown_seconds) == (1, 15, 30)
-    assert (long.lookback_seconds, long.min_change_percent, long.trigger_atr_multiple) == (180, 1.6, 1.8)
-    for window in (short, long):
-        assert (window.prior_seconds, window.min_prior_move_percent, window.min_trade_burst_ratio) == (300, 2.0, 4.0)
-    assert build_detector(SpikeConfig()).streak_rule is None
-    with pytest.raises(ValueError, match="streak"):
-        SpikeConfig.model_validate({"streak": {"enabled": True}})

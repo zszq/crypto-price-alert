@@ -11,12 +11,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from price_alert.common.formatting import beijing_time, describe_window, format_price
-from price_alert.detectors.spike.alerts import PriceAlert
+from price_alert.detectors.instant.alerts import InstantAlert
 
 Direction = Literal["surge", "drop"]
 
 # 标签以对应短窗口提醒的「瞬时急涨/瞬时急跌」开头，表明它是瞬时异动的延伸，而不是另一种独立的提醒。
-# 只串瞬时异动：短时异动提醒少，很少连发。
 LABELS: dict[Direction, str] = {"surge": "瞬时急涨·连续急涨", "drop": "瞬时急跌·连续急跌"}
 
 
@@ -83,8 +82,8 @@ class StreakAlert:
 
 @dataclass(slots=True)
 class _Streak:
-    first: PriceAlert
-    last: PriceAlert
+    first: InstantAlert
+    last: InstantAlert
     count: int = 1
     reported: bool = False
 
@@ -98,7 +97,7 @@ class StreakTracker:
         # 与冷却记录一样不随合约移出清除：间隔判断本身就会让过期的串失效。
         self._streaks: dict[str, _Streak] = {}
 
-    def observe(self, alert: PriceAlert) -> StreakAlert | None:
+    def observe(self, alert: InstantAlert) -> StreakAlert | None:
         streak = self._streaks.get(alert.symbol)
         if (
             streak is None
